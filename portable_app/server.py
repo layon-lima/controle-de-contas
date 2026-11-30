@@ -158,6 +158,43 @@ def status(due, paid):
         return "Em dia"
 
 
+ACCOUNT_SCOPE_DEFAULTS = {"main": "Principal", "gestao01": "01 Gestão de Ativos"}
+
+
+def account_scope_labels(conn):
+    labels = dict(ACCOUNT_SCOPE_DEFAULTS)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_scope_labels'").fetchone():
+        for row in conn.execute("SELECT scope_id,label FROM account_scope_labels"):
+            if row["scope_id"] in labels:
+                labels[row["scope_id"]] = row["label"]
+    return labels
+
+
+def rename_account_scope(data):
+    scope = data.get("scope_id")
+    name = data.get("label")
+    if not isinstance(scope, str) or scope not in ACCOUNT_SCOPE_DEFAULTS:
+        raise ValueError("Aba inválida.")
+    if not isinstance(name, str):
+        raise ValueError("Informe um nome válido.")
+    name = name.strip()
+    if not name or len(name) > 80 or any(ord(c) < 32 for c in name):
+        raise ValueError("Informe um nome de 1 a 80 caracteres.")
+    with LOCK, connection(write=True) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        labels = account_scope_labels(conn)
+        if data.get("previous") != labels[scope]:
+            raise ValueError("O nome da aba mudou. Atualize antes de renomear.")
+        if any(k != scope and v.casefold() == name.casefold() for k,v in labels.items()):
+            raise ValueError("Já existe uma aba com esse nome.")
+        conn.execute("""CREATE TABLE IF NOT EXISTS account_scope_labels(
+            scope_id TEXT PRIMARY KEY, label TEXT NOT NULL)""")
+        conn.execute("""INSERT INTO account_scope_labels(scope_id,label) VALUES(?,?)
+            ON CONFLICT(scope_id) DO UPDATE SET label=excluded.label""",(scope,name))
+        labels[scope] = name
+    return {"scope_labels": labels}
+
+
 def list_accounts():
     with connection() as conn:
         rows = conn.execute(
@@ -180,6 +217,7 @@ def list_accounts():
         )}
     with connection() as conn:
         payroll_links = holerites.linked_accounts(conn)
+        scope_labels = account_scope_labels(conn)
     activities = activity_map()
     output = []
     # A single remote inventory per response, even during a network outage.
@@ -208,7 +246,7 @@ def list_accounts():
         item["competencia"] = payroll["competencia"] if payroll else ""
         item["suggested_at"] = activities.get(item["id"], {}).get("suggested_at")
         output.append(item)
-    return {"accounts": output, "db_available": True, "count": len(output)}
+    return {"accounts": output, "db_available": True, "count": len(output), "scope_labels": scope_labels}
 
 
 def account(conn, account_id: int):
@@ -1862,6 +1900,9 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         current_mobile = sync_runtime.ensure_running()
                     self._json({"ok": True, "mobile": current_mobile})
+                    return
+                if self.command == "POST" and route == "/api/settings/account-scope-label":
+                    self._json({"ok": True, **rename_account_scope(self._body())})
                     return
                 if self.command == "GET" and route == "/api/settings/folder":
                     self._json({"ok": True, **get_document_folder()})
