@@ -164,6 +164,23 @@ class DuplicateChecksTests(unittest.TestCase):
             )
         self.assertEqual(checked,[aid])
 
+    def test_remote_duplicate_candidates_are_checked_concurrently(self):
+        import threading
+        ids = [self.insert(code="", path="missing-" + str(i)) for i in range(3)]
+        barrier = threading.Barrier(3, timeout=5)
+        seen = []
+        lock = threading.Lock()
+        def metadata(aid):
+            with lock:
+                seen.append(aid)
+            barrier.wait()
+            return {"hash": "a" * 64, "size": self.incoming.stat().st_size}
+        pdf_workflows.check_duplicate(
+            self.conn, self.incoming, dict(self.fields, codigo_pagamento=""),
+            remote_metadata=metadata,
+        )
+        self.assertEqual(sorted(seen), ids)
+
     def test_static_pix_key_does_not_block_distinct_invoices(self):
         same_key={"codigo_pagamento": "chave.pix@empresa.com",
                   "valor": 150.25, "vencimento": "2026-11-30"}
