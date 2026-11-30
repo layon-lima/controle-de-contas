@@ -41,6 +41,8 @@ LOCK = threading.RLock()
 PENDING: dict[str, tuple[int, float]] = {}
 PENDING_BATCH: dict[str, tuple[list[int], float]] = {}
 BACKUP_DONE = False
+LEARNING_LOCK = threading.RLock()
+LEARNING_WAKE = threading.Event()
 try:
     SOURCE_REVISION = subprocess.check_output(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
@@ -180,6 +182,8 @@ def list_accounts():
         payroll_links = holerites.linked_accounts(conn)
     activities = activity_map()
     output = []
+    # A single remote inventory per response, even during a network outage.
+    remote_ids = None
     for row in rows:
         item = dict(row)
         pdf = str(item.pop("pdf_conta") or "")
@@ -188,7 +192,12 @@ def list_accounts():
                           status(item["vencimento"], item["data_pagamento"]))
         local_available = bool(pdf and Path(pdf).is_file())
         # PDFs pagos também permanecem no R2, conforme a política atual.
-        item["has_pdf"] = local_available or r2_bridge.available(int(item["id"]))
+        if not local_available and remote_ids is None:
+            try:
+                remote_ids = r2_bridge.existing_ids()
+            except r2_bridge.R2Unavailable:
+                remote_ids = set()
+        item["has_pdf"] = local_available or int(item["id"]) in (remote_ids or ())
         item["has_receipt"] = bool(receipt and Path(receipt).is_file())
         payroll = payroll_links.get(int(item["id"]))
         item["holerite"] = bool(payroll)
@@ -331,7 +340,8 @@ def _learn_reviewed_pdf(pdf_path: Path, final: dict, predicted: dict,
     """Nunca desmancha conta salva quando o aprendizado nao identifica a correcao."""
     expected = _learning_differences(final, predicted) if required is None else required
     try:
-        learned = pdf_intelligence.learn_from_confirmed(pdf_path, final, predicted)
+        with LEARNING_LOCK:
+            learned = pdf_intelligence.learn_from_confirmed(pdf_path, final, predicted)
         if not isinstance(learned, dict):
             raise RuntimeError("O motor nao devolveu o resultado do aprendizado.")
     except Exception as exc:
@@ -361,6 +371,74 @@ def _learn_reviewed_pdf(pdf_path: Path, final: dict, predicted: dict,
             return learned, ("Conta salva, mas a correção de " + labels +
                              " ainda não foi aprendida. Confira a leitura do próximo boleto.")
     return learned, ""
+
+
+def _async_learning_enabled():
+    return os.environ.get("CONTAS_ASYNC_LEARNING") == "1"
+
+
+def _learning_dir():
+    return APP_DIR / "ocr_learning_queue"
+
+
+def _enqueue_layout_learning(account_id, pdf_path, final, predicted):
+    """Persist a confirmed example before returning. Never touch financial rows."""
+    folder = _learning_dir()
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    job_id = str(int(account_id)) + "-" + secrets.token_hex(8)
+    snapshot = folder / (job_id + ".pdf")
+    pending = folder / (job_id + ".json")
+    tmp = folder / (job_id + ".tmp")
+    try:
+        shutil.copyfile(pdf_path, snapshot)
+        snapshot.chmod(0o600)
+        with tmp.open("w", encoding="utf-8") as handle:
+            tmp.chmod(0o600)
+            json.dump({"account_id": account_id, "final": final,
+                       "predicted": predicted}, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, pending)
+    except Exception:
+        snapshot.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+        raise
+    LEARNING_WAKE.set()
+    return {"queued": True, "job_id": job_id}
+
+
+def _run_learning_job(pending):
+    snapshot = pending.with_suffix(".pdf")
+    payload = json.loads(pending.read_text(encoding="utf-8"))
+    result, warning = _learn_reviewed_pdf(snapshot, payload["final"], payload["predicted"])
+    verified = result.get("verified_fields") or []
+    # Keep failed examples for inspection and retry; do not label them learned.
+    if warning or not verified:
+        print("OCR layout: conta", payload["account_id"], "requer revisão:",
+              warning or "nenhum campo verificado", flush=True)
+        os.replace(pending, pending.with_suffix(".failed"))
+        return
+    pending.unlink()
+    snapshot.unlink(missing_ok=True)
+    print("OCR layout: conta", payload["account_id"], "campos verificados:",
+          len(verified), flush=True)
+
+
+def _learning_worker():
+    """One writer per server; durable queue survives restarts and deployments."""
+    while True:
+        LEARNING_WAKE.clear()
+        try:
+            for pending in sorted(_learning_dir().glob("*.json"), key=lambda p: p.stat().st_mtime_ns):
+                try:
+                    _run_learning_job(pending)
+                except Exception as exc:
+                    print("OCR layout: tarefa preservada para nova tentativa:",
+                          type(exc).__name__, flush=True)
+                    break
+        except OSError as exc:
+            print("OCR layout: fila indisponível:", type(exc).__name__, flush=True)
+        LEARNING_WAKE.wait(15)
 
 
 def require_r2_for_pdf_upload():
@@ -436,7 +514,15 @@ def create_account_from_preview(data):
     pdf_workflows.consume_preview(ticket)
     # A mesma aprendizagem V2 do desktop, após os dados serem confirmados.
     # Um problema de aprendizado NUNCA perde ou duplica o boleto recém-gravado.
-    learning, warning = _learn_reviewed_pdf(target, fields, predicted)
+    if _async_learning_enabled():
+        try:
+            learning = _enqueue_layout_learning(account_id, target, fields, predicted)
+            warning = ""
+        except Exception as exc:
+            learning = {}
+            warning = "Conta salva, mas não foi possível guardar o exemplo de aprendizado. " + str(exc)
+    else:
+        learning, warning = _learn_reviewed_pdf(target, fields, predicted)
     return {"id": account_id, "name": target.name,
             "folder": str(target.parent), "organized": organized,
             "learning": learning, "warning": warning}
@@ -1867,6 +1953,8 @@ def main():
     except (OSError, RuntimeError) as exc:
         print("AVISO: sincronizador mobile não iniciou:", exc)
     print("Controle de Contas web:", url)
+    if _async_learning_enabled():
+        threading.Thread(target=_learning_worker, daemon=True, name="contas-layout-learning").start()
     if (os.environ.get("CONTAS_PORTABLE_NO_BROWSER") == "1"
             and r2_bridge.enabled()):
         threading.Thread(
