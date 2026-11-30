@@ -525,7 +525,7 @@ async function reload(){
     api('/api/accounts'),api('/api/holerites')
   ]);
   if(generation!==reloadGeneration)return accounts;
-  accounts=data.accounts||[];
+  accounts=data.accounts||[];sendsLoadedAt=Date.now();
   if(labelGeneration===scopeLabelGeneration&&data.scope_labels)scopeLabels=data.scope_labels;
   payrollEmployees=payroll.funcionarios||[];
   if(selected&&!accounts.some(a=>a.id===selected))selected=null;
@@ -811,6 +811,44 @@ function filteredAccountsForView(){
     return true;
   });
 }
+// Um único ícone, desenhado em SVG, com cinco cores e sem contador textual.
+const SEND_DAY_SECONDS=86400;
+const SEND_COLORS=['#16a34a','#65a30d','#d5a000','#ea580c','#dc2626'];
+const SEND_ICON='<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path d="M21 3 9.8 14.2M21 3l-4.5 18-6.7-6.8L3 7.5 21 3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/><path d="m4.5 15.5-2 2m6 1-2 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+let sendsLoadedAt=Date.now();
+function sendIndicator(a,elapsed=0){
+  if(a.status==='Paga'||!a.last_sent_at||a.send_age_seconds==null)return null;
+  const age=Number(a.send_age_seconds)+Math.max(0,elapsed);
+  if(!Number.isFinite(age)||age<0||age>=5*SEND_DAY_SECONDS)return null;
+  const day=Math.floor(age/SEND_DAY_SECONDS);
+  return {day:day+1,color:SEND_COLORS[day]};
+}
+function updateSendIndicators(){
+  const elapsed=(Date.now()-sendsLoadedAt)/1000;
+  for(const b of $('rows').querySelectorAll('.send-indicator')){
+    const a=accounts.find(x=>x.id===Number(b.dataset.account));
+    const state=a&&sendIndicator(a,elapsed);
+    b.hidden=!state;
+    if(state){
+      b.style.setProperty('--send-color',state.color);
+      b.title='Enviado há '+Math.floor((Number(a.send_age_seconds)+Math.max(0,elapsed))/SEND_DAY_SECONDS)+' dia(s) · '+timeBR(a.last_sent_at)+' · Dois cliques: histórico';
+      b.setAttribute('aria-label','Histórico de envio, dia '+state.day+' de 5');
+    }
+  }
+}
+async function showSendHistory(a){
+  if(!a)return;
+  closeMenu();
+  try{
+    const result=await api('/api/accounts/'+a.id+'/send-history');
+    const events=Array.isArray(result.events)?result.events:[];
+    const origins={individual:'Envio individual',batch:'Envio em lote',staff:'Funcionários',legacy:'Registro anterior à atualização'};
+    const html='<div class="send-history-list">'+(events.length?events.map((event,i)=>
+      '<div class="send-history-row"><span class="send-history-icon">'+SEND_ICON+'</span><div><strong>'+esc(timeBR(event.sent_at))+'</strong><small>'+esc(origins[event.origin]||'Envio registrado')+'</small></div>'+(i===0?'<span class="send-history-latest">Último registro</span>':'')+'</div>'
+    ).join(''):'<p class="hint">Nenhum envio registrado.</p>')+'</div>';
+    showModal('Histórico de envios',a.fornecedor,html,'Fechar',async()=>true);
+  }catch(err){notice(err.message||String(err),true);}
+}
 function render(){
   renderAccountScopes();
   const scopeAccounts=scopedAccounts();
@@ -834,7 +872,7 @@ function render(){
   const body=$('rows');body.replaceChildren();
   if(!visible.length){
     const tr=document.createElement('tr'),td=document.createElement('td');
-    td.colSpan=7;td.style.cssText='text-align:center;padding:48px;color:#8494a9';
+    td.colSpan=6;td.style.cssText='text-align:center;padding:48px;color:#8494a9';
     td.textContent=scopeAccounts.length?'Nenhuma conta encontrada com estes filtros.':'Nenhuma conta cadastrada nesta aba.';
     tr.appendChild(td);body.appendChild(tr);return;
   }
@@ -850,13 +888,19 @@ function render(){
       +'<td data-label="Vencimento"><div class="due">'+esc(dateBR(a.vencimento))+'<small class="'+(a.status==='Vencida'?'late':'')+'">'+esc(a.status==='Paga'?'Pago':dueDescription)+'</small></div></td>'
       +'<td data-label="Valor" class="value">'+esc(money(a.valor))+'</td>'
       +'<td data-label="Status"><span class="pill '+esc(a.status.replace(/\s/g,''))+'">'+esc(a.status)+'</span></td>'
-      +'<td data-label="Sugerido em" class="date-time">'+esc(timeBR(a.suggested_at))+'</td>'
-      +'<td data-label="Enviado em" class="date-time">'+esc(timeBR(a.enviado_pagamento_em))+'</td>';
+      +'<td data-label="Envio" class="send-cell">'+(a.status!=='Paga'&&a.last_sent_at?'<button type="button" class="send-indicator" data-account="'+Number(a.id)+'" hidden aria-label="Histórico de envio">'+SEND_ICON+'</button>':'')+'</td>';
+    const sentButton=tr.querySelector('.send-indicator');
+    if(sentButton){
+      sentButton.addEventListener('click',e=>e.stopPropagation());
+      sentButton.addEventListener('dblclick',e=>{e.preventDefault();e.stopPropagation();showSendHistory(a);});
+      sentButton.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();showSendHistory(a);}});
+    }
     tr.addEventListener('click',()=>select(a.id));
     tr.addEventListener('dblclick',e=>openMenu(a.id,e));
     tr.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();openMenu(a.id,e);}});
     body.appendChild(tr);
   }
+  updateSendIndicators();
 }
 function select(id){
   selected=id;
@@ -873,6 +917,7 @@ function openMenu(id,event){
   menu.querySelector('[data-action="reanalyze"]').disabled=!a.has_pdf;
   menu.querySelector('[data-action="copy-pdf-image"]').disabled=!a.has_pdf;
   menu.querySelector('[data-action="cancel-suggestion"]').disabled=!a.suggested_at;
+  menu.querySelector('[data-action="send-history"]').hidden=!a.has_send_history;
   menu.querySelector('[data-action="copy-code"]').disabled=!String(a.codigo_pagamento||a.pix_padrao||'').trim();
   menu.querySelector('[data-action="send"]').disabled=a.status==='Paga'||!String(a.codigo_pagamento||a.pix_padrao||'').trim();
   menu.querySelector('[data-action="receipt"]').disabled=!a.has_receipt;
@@ -1486,6 +1531,7 @@ async function action(kind){
     }
     else if(kind==='receipt')await showPDF(true);
     else if(kind==='send')await sendPayment();
+    else if(kind==='send-history')await showSendHistory(a);
     else if(kind==='cancel-suggestion'){
       if(!window.confirm('Cancelar a sugestão desta conta no mobile?'))return;
       const result=await api('/api/accounts/'+a.id+'/cancel-suggestion','POST',{});
@@ -1532,8 +1578,8 @@ async function uploadAccountPDF(file){
 }
 
 /* Desktop: colunas personalizadas, sem redimensionar o texto das celulas. */
-const COL_WEIGHT=[25,25,12,12,10,8,8],COL_MIN=[160,170,107,105,96,100,100];
-const COL_KEY='controle-contas-colunas-v1';
+const COL_WEIGHT=[29,31,14,14,9,3],COL_MIN=[160,170,107,105,96,70];
+const COL_KEY='controle-contas-colunas-v2-envio';
 const table=document.querySelector('.table-scroll table');
 const tableArea=document.querySelector('.table-scroll');
 const cols=Array.from(table.querySelectorAll('colgroup col'));
@@ -1898,6 +1944,7 @@ $('save').addEventListener('click',async()=>{
 });
 reload().then(()=>retryWindowsCopiesAutomatically())
   .catch(e=>notice('Não foi possível carregar o banco: '+e.message,true));
+setInterval(updateSendIndicators,15000);
 let periodicReloadRunning=false;
 setInterval(async()=>{
   if(document.hidden||periodicReloadRunning||$('backdrop').classList.contains('show')||$('menu').classList.contains('visible'))return;
