@@ -359,6 +359,30 @@ def list_accounts():
     return {"accounts": output, "db_available": True, "count": len(output), "scope_labels": scope_labels}
 
 
+def export_account_rows(ids):
+    """Export only selected financial fields, without checking PDFs or R2."""
+    with connection() as conn:
+        latest=latest_send_events(conn)
+        catalog={}
+        for offset in range(0,len(ids),500):
+            chunk=ids[offset:offset+500]
+            placeholders=",".join("?" for _ in chunk)
+            rows=conn.execute(f"""SELECT c.id,c.fornecedor,c.observacoes,c.vencimento,c.valor,c.enviado_pagamento_em,
+                EXISTS(SELECT 1 FROM pagamentos p WHERE p.conta_id=c.id
+                       AND TRIM(COALESCE(p.data_pagamento,''))<>'') AS paid
+                FROM contas c WHERE c.id IN ({placeholders})""",chunk)
+            for row in rows:
+                item=dict(row)
+                item["status"]="Paga" if item.pop("paid") else status(item["vencimento"],None)
+                active=str(item.get("enviado_pagamento_em") or "").strip()
+                known=latest.get(item["id"],{}).get("sent_at") or ""
+                item["last_sent_at"]=max((active,known),key=send_timestamp) if active else ""
+                catalog[item["id"]]=item
+    if any(aid not in catalog for aid in ids):
+        raise ApiError(409,"A lista mudou. Atualize a página e exporte novamente.")
+    return [catalog[aid] for aid in ids]
+
+
 def account(conn, account_id: int):
     row = conn.execute("SELECT * FROM contas WHERE id=?", (account_id,)).fetchone()
     if row is None:
@@ -1499,10 +1523,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         return
 
-    def _send(self, data: bytes, status_code=200, mime="application/json; charset=utf-8"):
+    def _send(self, data: bytes, status_code=200, mime="application/json; charset=utf-8", filename=None):
         self.send_response(status_code)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
+        if filename:
+            self.send_header("Content-Disposition", f\'attachment; filename="{filename}"\')
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -1947,13 +1973,10 @@ class Handler(BaseHTTPRequestHandler):
                             any(type(aid) is not int or aid <= 0 for aid in raw_ids) or
                             len(set(raw_ids)) != len(raw_ids)):
                         raise ApiError(400, "Lista de exportação inválida ou muito grande.")
-                    catalog = {item["id"]: item for item in list_accounts()["accounts"]}
-                    if not all(aid in catalog for aid in raw_ids):
-                        raise ApiError(409, "A lista mudou. Atualize a página e exporte novamente.")
-                    rows = [catalog[aid] for aid in raw_ids]
+                    rows = export_account_rows(raw_ids)
                     description = str(options.get("label") or "Lista filtrada")[:120]
                     content = excel_export.build_xlsx(rows, label=description)
-                    self._send(content, mime=excel_export.MIME_TYPE)
+                    self._send(content, mime=excel_export.MIME_TYPE, filename="CONTAS_"+date.today().isoformat()+".xlsx")
                     return
                 if self.command == "POST" and route == "/api/holerites/identificar":
                     # O nome é lido por IA apenas com conexão e consentimento
