@@ -64,6 +64,45 @@ class PortableDataTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_layout_learning_queue_preserves_example_without_blocking(self):
+        original = self.root / "confirmed.pdf"
+        original.write_bytes(b"%PDF-1.4\nexample")
+        final = {"fornecedor": "EXEMPLO", "valor": 123.45}
+        with patch.object(s.pdf_intelligence, "learn_from_confirmed") as train:
+            job = s._enqueue_layout_learning(1, original, final, {})
+            train.assert_not_called()
+        self.assertTrue(job["queued"])
+        pending = s._learning_dir() / (job["job_id"] + ".json")
+        snapshot = pending.with_suffix(".pdf")
+        self.assertEqual(snapshot.read_bytes(), original.read_bytes())
+        original.unlink()
+        with patch.object(s, "_learn_reviewed_pdf",
+                          return_value=({"verified_fields": ["recebedor"]}, "")) as train:
+            s._run_learning_job(pending)
+            train.assert_called_once_with(snapshot, final, {})
+        self.assertFalse(pending.exists())
+        self.assertFalse(snapshot.exists())
+
+    def test_layout_learning_failure_keeps_confirmed_example(self):
+        original = self.root / "confirmed.pdf"
+        original.write_bytes(b"%PDF-1.4\nexample")
+        job = s._enqueue_layout_learning(1, original, {"valor": 100}, {})
+        pending = s._learning_dir() / (job["job_id"] + ".json")
+        with patch.object(s, "_learn_reviewed_pdf", return_value=({}, "Não aprendido")):
+            s._run_learning_job(pending)
+        self.assertTrue(pending.with_suffix(".failed").exists())
+        self.assertTrue(pending.with_suffix(".pdf").exists())
+
+    def test_accounts_r2_unavailable_does_not_repeat_remote_request(self):
+        s.create_account({"fornecedor": "EXEMPLO", "valor": 20,
+                          "vencimento": "2026-11-30"})
+        with patch.object(s.r2_bridge, "existing_ids",
+                          side_effect=s.r2_bridge.R2Unavailable("offline")) as listing:
+            result = s.list_accounts()
+        self.assertEqual(len(result["accounts"]), 2)
+        listing.assert_called_once()
+        self.assertTrue(all(not row["has_pdf"] for row in result["accounts"]))
+
     def test_excel_export_download_has_session_and_does_not_change_accounts(self):
         httpd = s.LocalServer(("127.0.0.1", 0), s.Handler)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
