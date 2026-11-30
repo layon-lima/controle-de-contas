@@ -107,6 +107,26 @@ class PortableDataTests(unittest.TestCase):
         with s.connection() as conn:
             self.assertEqual(s.account(conn,first)["valor"],3215.50)
 
+    def test_staff_manual_credit_is_not_payroll_and_cannot_duplicate(self):
+        with s.connection(write=True) as conn:
+            s.holerites.bootstrap(conn)
+            eid=s.holerites.save_employee(conn,{"nome":"Pessoa Avulsa","chave_pix":"teste@exemplo.com"})
+        data={"operation":"f"*32,"employee_id":eid,"amount":"2000.00","due":"2026-11-30"}
+        aid=s.create_staff_manual_credit(data)["id"]
+        self.assertEqual(s.create_staff_manual_credit(data)["id"],aid)
+        with self.assertRaises(ValueError):
+            s.create_staff_manual_credit({**data,"operation":"e"*32})
+        with s.connection() as conn:
+            self.assertEqual(s.account(conn,aid)["valor"],2000)
+            self.assertIsNone(s.holerites.linked_one(conn,aid))
+        s.staff_payment_send({"operation":"f"*32,"accounts":[{"id":aid,"before":"2000.00","after":"1500.00","already_sent":False}]})
+        s.register_payment(aid,{"data_pagamento":"2026-11-30"})
+        with s.connection() as conn:
+            self.assertEqual(conn.execute("SELECT valor_pago FROM pagamentos WHERE conta_id=?",(aid,)).fetchone()[0],1500)
+        s.create_account({"fornecedor":"Pessoa Avulsa","valor":1000,"vencimento":"2026-12-31","holerite":"sim","funcionario_id":eid,"competencia":"2026-12"})
+        with self.assertRaises(ValueError):
+            s.create_staff_manual_credit({**data,"operation":"d"*32})
+
     def test_staff_payment_send_atomic_idempotent_and_shared_paid_state(self):
         first = s.create_account({"fornecedor":"FUNCIONARIO TESTE","valor":2000,"vencimento":"2026-11-30"})
         second = s.create_account({"fornecedor":"FUNCIONARIO TESTE","valor":500,"vencimento":"2026-11-30"})
