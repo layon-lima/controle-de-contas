@@ -238,8 +238,12 @@ table{min-width:0}.vendor-name{min-width:0}
 /* Controles exclusivos: a mesma tabela e os mesmos indicadores por fornecedor. */
 .account-scope-tabs{display:flex;align-items:center;gap:6px;padding:9px 13px;border-bottom:1px solid #e4e8ed;overflow-x:auto;flex:none}
 .account-scope-tabs button{appearance:none;border:1px solid #dce1e7;background:#fff;color:#48586b;border-radius:7px;padding:8px 15px;font-size:12px;font-weight:650;white-space:nowrap;cursor:pointer}
-.account-scope-tabs button[aria-selected="true"]{background:#303740;color:white;border-color:#303740}
-.account-scope-tabs button:hover:not([aria-selected="true"]){background:#f1f4f7}
+/* O tema da Central também estiliza botões: fixar os dois estados do seletor
+   em conjunto para que nunca fique texto branco sobre fundo branco. */
+body #accountScopeTabs button[data-scope]{background:#fff!important;color:#353b44!important;border:1px solid #cdd2d9!important;border-radius:6px!important;box-shadow:none!important}
+body #accountScopeTabs button[data-scope][aria-selected="true"]{background:#303740!important;color:#fff!important;border-color:#303740!important}
+body #accountScopeTabs button[data-scope]:hover:not([aria-selected="true"]){background:#f1f4f7!important;color:#353b44!important}
+body #accountScopeTabs button[data-scope][aria-selected="true"]:hover{background:#303740!important;color:#fff!important}
 
 </style>
 </head>
