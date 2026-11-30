@@ -1002,7 +1002,8 @@ async function exportExcel(){
       $('status').value!=='all'?'Status: '+$('status').value:null,
       $('search').value.trim()?'Pesquisa: '+$('search').value.trim():null
     ].filter(Boolean).join(' | ');
-    const ids=visible.map(a=>a.id);
+    const ids=visible.map(a=>Number(a.id));
+    const filename='CONTAS_'+accountScopeLabel().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9_-]+/g,'_')+'_'+(activeTab==='paid'?'PAGAS':'EM_ABERTO')+'_'+localToday()+'.xlsx';
     const request=()=>fetch('/api/export/excel',{
       method:'POST',
       headers:{'X-Local-Token':token,'Content-Type':'application/json'},
@@ -1018,19 +1019,21 @@ async function exportExcel(){
     }
     if(!response.ok){
       const detail=await response.json().catch(()=>({}));
-      throw new Error(detail.error||'Não foi possível gerar o Excel.');
+      throw new Error(detail.error||detail.erro||'Não foi possível gerar o Excel (HTTP '+response.status+').');
     }
-    const blob=await response.blob();
-    if(blob.size<100||!blob.type.includes('spreadsheetml'))
+    const bytes=await response.arrayBuffer();
+    const signature=new Uint8Array(bytes,0,Math.min(bytes.byteLength,4));
+    if(bytes.byteLength<100||signature[0]!==80||signature[1]!==75||signature[2]!==3||signature[3]!==4)
       throw new Error('O servidor não retornou um arquivo Excel válido.');
+    const blob=new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
     const url=URL.createObjectURL(blob);
     const anchor=document.createElement('a');
     anchor.href=url;
-    anchor.download='CONTAS_'+(accountScope==='main'?'':accountScope.toUpperCase()+'_')+(activeTab==='paid'?'PAGAS':'EM_ABERTO')+'_'+localToday()+'.xlsx';
+    anchor.download=filename;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),30000);
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
     notice('Excel gerado com '+visible.length+' lançamento(s), respeitando os filtros da lista.',false,9000);
   }catch(error){
     notice(error.message||String(error),true,11000);
