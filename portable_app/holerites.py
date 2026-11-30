@@ -329,7 +329,21 @@ def _looks_like_payroll(text):
     )
 
 
-def detect_from_document(filename="", path: Path | None = None, fields=None):
+def registered_employee_in_text(content, employees):
+    """Full unique name in the actual PDF; never use filename or fuzzy names."""
+    text = " " + simplify(content) + " "
+    found = []
+    for employee in employees or ():
+        name = valid_employee_name(employee.get("nome"))
+        if not name:
+            continue
+        key = simplify(name)
+        if re.search(r"(?<![A-Z0-9])" + re.escape(key) + r"(?![A-Z0-9])", text):
+            found.append(employee)
+    return found[0] if len(found) == 1 else None
+
+
+def detect_from_document(filename="", path: Path | None = None, fields=None, *, employees=()):
     """Sugere holerite pelo texto/OCR do PDF; não cria contas ou funcionários.
 
     filename e fields permanecem na assinatura por compatibilidade com a API,
@@ -401,6 +415,10 @@ def detect_from_document(filename="", path: Path | None = None, fields=None):
             candidates = list(SIMPLE_NAME.finditer(lines))
             if len(candidates) == 1:
                 suggestion = valid_employee_name(candidates[0].group(1))
+    if detected and not suggestion:
+        registered = registered_employee_in_text(content, employees)
+        if registered:
+            suggestion = registered["nome"]
     competence = ""
     match_month = MONTH_YEAR.search(lines) if detected else None
     if match_month:
