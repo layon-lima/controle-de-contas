@@ -86,6 +86,30 @@ class PortableDataTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             flow.take_preview(preview["ticket"])
 
+    def test_staff_payment_send_atomic_idempotent_and_shared_paid_state(self):
+        first = s.create_account({"fornecedor":"FUNCIONARIO TESTE","valor":2000,"vencimento":"2026-11-30"})
+        second = s.create_account({"fornecedor":"FUNCIONARIO TESTE","valor":500,"vencimento":"2026-11-30"})
+        plan = {"operation":"a"*32,"accounts":[
+            {"id":first,"before":"2000.00","after":"1500.00"},
+            {"id":second,"before":"500.00","after":"400.00"}]}
+        stale = {"operation":"b"*32,"accounts":[plan["accounts"][0],{**plan["accounts"][1],"before":"501.00"}]}
+        with self.assertRaises(ValueError):
+            s.staff_payment_send(stale)
+        with s.connection() as conn:
+            self.assertEqual(s.account(conn,first)["valor"],2000)
+            self.assertFalse(s.account(conn,first)["enviado_pagamento_em"])
+        self.assertTrue(s.staff_payment_send(plan)["sent"])
+        self.assertTrue(s.staff_payment_send(plan)["sent"])
+        with s.connection() as conn:
+            self.assertEqual(s.account(conn,first)["valor"],1500)
+            self.assertEqual(s.account(conn,second)["valor"],400)
+            self.assertTrue(s.account(conn,first)["enviado_pagamento_em"])
+        result=s.batch_pay({"ids":[first,second],"data_pagamento":"2026-11-30"})
+        self.assertEqual(result["paid"],[first,second])
+        with s.connection() as conn:
+            self.assertEqual(sum(row[0] for row in conn.execute("SELECT valor_pago FROM pagamentos WHERE conta_id IN (?,?)",(first,second))),1900)
+        self.assertEqual(s.batch_pay({"ids":[first,second],"data_pagamento":"2026-11-30"})["paid"],[])
+
     def test_layout_learning_queue_preserves_example_without_blocking(self):
         original = self.root / "confirmed.pdf"
         original.write_bytes(b"%PDF-1.4\nexample")
