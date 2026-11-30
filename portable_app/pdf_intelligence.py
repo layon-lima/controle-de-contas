@@ -65,6 +65,9 @@ def _preserve_ocr_assets(destination: Path) -> None:
 
     Não remove nem modifica a instalação antiga e não exige admin.
     """
+    # Linux uses system Tesseract; never copy /usr/bin into the engine.
+    if os.name != "nt":
+        return
     target = destination / "tesseract" / "tesseract.exe"
     if target.is_file():
         return
@@ -197,6 +200,7 @@ def analyze_pdf(path: Path, *, root: Path = ROOT, timeout: int = ENGINE_TIMEOUT,
     # Não inventar informações: campos inseguros permanecem sinalizados.
     baseline = {
         "engine": "desktop-ocr-v2",
+        "layout_applied": data.get("layout_applied") or {},
         "fields": {key: raw.get(key) for key in (
             "fornecedor", "documento", "pagador", "referencia", "valor",
             "vencimento", "codigo_pagamento", "tipo_pagamento", "observacoes"
