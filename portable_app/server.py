@@ -712,10 +712,15 @@ def staff_payment_send(data):
         before, after = cents(row["before"]), cents(row["after"])
         if aid <= 0 or after > before:
             raise ValueError("Desconto inválido.")
-        prepared.append((aid, before, after))
+        already_sent = row.get("already_sent", False)
+        if type(already_sent) is not bool:
+            raise ValueError("Estado de envio inválido.")
+        prepared.append((aid, before, after, already_sent))
     if len({r[0] for r in prepared}) != len(prepared):
         raise ValueError("Conta repetida na seleção.")
-    signature = json.dumps([[a,str(b),str(c)] for a,b,c in prepared], separators=(",",":"))
+    # Preserve signatures of existing operations that used the old contract.
+    signature = json.dumps([[a,str(b),str(c),True] if sent else [a,str(b),str(c)]
+                            for a,b,c,sent in prepared], separators=(",",":"))
     with LOCK, connection(write=True) as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("""CREATE TABLE IF NOT EXISTS staff_payment_operations(
@@ -726,14 +731,15 @@ def staff_payment_send(data):
             if existing[0] != signature:
                 raise ValueError("Operação já utilizada com outros valores.")
             return {"sent": True, "operation": operation, "count": len(prepared)}
-        for aid,before,after in prepared:
+        for aid,before,after,already_sent in prepared:
             row = account(conn, aid)
-            if cents(row["valor"]) != before or str(row.get("enviado_pagamento_em") or "").strip():
-                raise ValueError("Conta alterada ou já enviada. Atualize antes de gerar.")
+            current_sent = bool(str(row.get("enviado_pagamento_em") or "").strip())
+            if cents(row["valor"]) != before or current_sent != already_sent:
+                raise ValueError("Valor ou estado de envio alterado. Atualize antes de gerar.")
             if conn.execute("SELECT 1 FROM pagamentos WHERE conta_id=? AND TRIM(COALESCE(data_pagamento,''))<>''", (aid,)).fetchone():
                 raise ValueError("Conta já paga. Atualize antes de gerar.")
-        for aid,before,after in prepared:
-            conn.execute("UPDATE contas SET valor=?,enviado_pagamento_em=?,atualizado_em=? WHERE id=?",
+        for aid,before,after,already_sent in prepared:
+            conn.execute("UPDATE contas SET valor=?,enviado_pagamento_em=COALESCE(NULLIF(TRIM(enviado_pagamento_em),\'\'),?),atualizado_em=? WHERE id=?",
                          (float(after),stamp(),stamp(),aid))
         conn.execute("INSERT INTO staff_payment_operations(operation,signature) VALUES(?,?)", (operation,signature))
     return {"sent": True, "operation": operation, "count": len(prepared)}
