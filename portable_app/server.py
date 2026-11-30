@@ -689,6 +689,54 @@ def confirm_batch_send(data):
         return {"count": len(ids), "sent": True}
 
 
+def create_staff_manual_credit(data):
+    """Create an ordinary payable, not a fake payroll; safe to retry."""
+    from decimal import Decimal, InvalidOperation
+    operation=str(data.get("operation") or "")
+    if not re.fullmatch(r"[a-f0-9]{32}",operation):
+        raise ValueError("Operação inválida.")
+    eid=int(data.get("employee_id") or 0)
+    try:
+        gross=Decimal(str(data.get("amount")))
+        if not gross.is_finite() or gross<=0 or gross>1000000000 or gross!=gross.quantize(Decimal("0.01")):
+            raise ValueError("Informe um valor positivo com até dois decimais.")
+    except InvalidOperation:
+        raise ValueError("Valor inválido.") from None
+    due=str(data.get("due") or "")
+    date.fromisoformat(due)
+    with LOCK, connection(write=True) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""CREATE TABLE IF NOT EXISTS staff_manual_accounts(
+            account_id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL,
+            operation TEXT NOT NULL UNIQUE, original_amount TEXT NOT NULL,
+            due TEXT NOT NULL)""")
+        found=conn.execute("SELECT * FROM staff_manual_accounts WHERE operation=?",(operation,)).fetchone()
+        if found:
+            if int(found["employee_id"])!=eid or Decimal(found["original_amount"])!=gross or found["due"]!=due:
+                raise ValueError("Operação incompatível.")
+            account(conn,int(found["account_id"]))
+            return {"id":int(found["account_id"])}
+        employee=next((p for p in holerites.get_employees(conn) if int(p["id"])==eid),None)
+        if not employee or not str(employee.get("chave_pix") or "").strip():
+            raise ValueError("Cadastre o Pix do funcionário antes de gerar.")
+        if employee["total_holerites"]:
+            raise ValueError("Funcionário com holerite cadastrado não permite crédito avulso.")
+        if conn.execute("""SELECT 1 FROM staff_manual_accounts m JOIN contas c ON c.id=m.account_id
+            WHERE m.employee_id=? AND NOT EXISTS (SELECT 1 FROM pagamentos p WHERE p.conta_id=c.id
+            AND TRIM(COALESCE(p.data_pagamento,''))<>'')""",(eid,)).fetchone():
+            raise ValueError("Já existe pagamento avulso em aberto. Atualize e utilize esse lançamento.")
+        values=normalize({"fornecedor":employee["nome"],"valor":str(gross),
+            "vencimento":due,"referencia":"Pagamento avulso","observacoes":"Pagamento avulso de funcionário",
+            "codigo_pagamento":employee["chave_pix"],"tipo_pagamento":"Pix"})
+        columns=",".join(FIELDS)
+        placeholders=",".join("?" for _ in FIELDS)
+        record=conn.execute(f"INSERT INTO contas ({columns},criado_em,atualizado_em) VALUES ({placeholders},?,?)",
+                            [values[c] for c in FIELDS]+[stamp(),stamp()])
+        aid=int(record.lastrowid)
+        conn.execute("INSERT INTO staff_manual_accounts VALUES(?,?,?,?,?)",(aid,eid,operation,str(gross),due))
+        return {"id":aid}
+
+
 def staff_payment_send(data):
     """Atomic, idempotent application of confirmed staff payment amounts."""
     from decimal import Decimal, InvalidOperation
@@ -1604,6 +1652,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if self.command == "POST" and route == "/api/staff/restore-legacy-discount":
                     self._json({"ok":True, **restore_legacy_staff_discount(self._body())})
+                    return
+                if self.command == "POST" and route == "/api/staff/manual-credit":
+                    self._json({"ok":True, **create_staff_manual_credit(self._body())})
                     return
                 if self.command == "POST" and route == "/api/staff/payment-send":
                     self._json({"ok": True, **staff_payment_send(self._body())})
