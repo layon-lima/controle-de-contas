@@ -112,7 +112,10 @@ class WindowsRetroTests(unittest.TestCase):
         self.assertIn("void autoSaveFinalPdfToWindows(id,info)", queue)
         self.assertNotIn("await autoSaveFinalPdfToWindows", queue)
         modal = script[script.index("function accountModal("):]
-        self.assertLess(modal.index("const saved=await api(route"), modal.index("await enqueueImportedWindowsCopy("))
+        self.assertLess(modal.index("const saved=await api(route"), modal.index("void enqueueImportedWindowsCopy("))
+        commit = modal[:modal.index("const saved=await api(route")]
+        self.assertNotIn("ensureAutomaticWindowsFolder()", commit)
+        self.assertNotIn("await enqueueImportedWindowsCopy(", modal)
         self.assertIn("accountImportRefresh=reload().catch(", modal)
         self.assertNotIn("copyOrQueueWindowsPDF(", script)
 
