@@ -247,6 +247,22 @@ body #accountScopeTabs button[data-scope][aria-selected="true"]:hover{background
 #accountScopeTabs button[hidden]{display:none!important}
 body #accountScopeTabs .account-scope-edit{width:clamp(140px,22vw,280px);min-height:34px;flex:none;padding:7px 10px;border:1px solid #8b98a6!important;border-radius:6px!important;background:white!important;color:#303740!important;font:inherit;outline-offset:2px}
 
+
+/* Envio: único indicador discreto, sem ocupar espaço de duas datas. */
+body #rows td.send-cell{text-align:center;vertical-align:middle}
+body .table-scroll th.send-heading{text-align:center}
+body #rows button.send-indicator{width:32px;height:32px;min-width:32px;min-height:32px;display:inline-grid;place-items:center;padding:5px!important;border:0!important;border-radius:8px!important;box-shadow:none!important;background:transparent!important;color:var(--send-color,#16a34a)!important;cursor:pointer;transition:background .15s}
+body #rows button.send-indicator:hover{background:#eef1f4!important}
+body #rows button.send-indicator svg{display:block;width:24px;height:24px;color:inherit}
+body #rows button.send-indicator[hidden],body #menu button[data-action="send-history"][hidden]{display:none!important}
+.send-history-list{display:grid;gap:8px}
+.send-history-row{display:flex;align-items:center;gap:12px;padding:11px 4px;border-bottom:1px solid #e5e8ec}
+.send-history-row:last-child{border-bottom:0}
+.send-history-row strong,.send-history-row small{display:block}
+.send-history-row small{color:#687586;font-size:12px;margin-top:3px}
+.send-history-icon{color:#52677d;flex:none;width:22px;height:22px}
+.send-history-icon svg{display:block;width:100%;height:100%}
+.send-history-latest{margin-left:auto;font-size:11px;color:#687586}
 </style>
 </head>
 <body>
@@ -282,9 +298,9 @@ body #accountScopeTabs .account-scope-edit{width:clamp(140px,22vw,280px);min-hei
     </div>
     <div class="table-scroll">
       <table aria-label="Contas a pagar, clique duas vezes em uma linha para as ações">
-        <colgroup><col><col><col><col><col><col><col></colgroup>
-        <thead><tr><th>Fornecedor</th><th>Observações</th><th>Vencimento</th><th>Valor</th><th>Status</th><th>Sugerido em</th><th>Enviado em</th></tr></thead>
-        <tbody id="rows"><tr><td colspan="7" style="text-align:center;padding:45px">Carregando contas…</td></tr></tbody>
+        <colgroup><col><col><col><col><col><col></colgroup>
+        <thead><tr><th>Fornecedor</th><th>Observações</th><th>Vencimento</th><th>Valor</th><th>Status</th><th class="send-heading">Envio</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="6" style="text-align:center;padding:45px">Carregando contas…</td></tr></tbody>
       </table>
     </div>
   </main>
@@ -310,6 +326,7 @@ body #accountScopeTabs .account-scope-edit{width:clamp(140px,22vw,280px);min-hei
   <button class="menu-item" data-action="suggest"><img src="/icons/suggest.svg" alt=""> Sugerir para pagamento</button>
   <button class="menu-item" data-action="cancel-suggestion"><img src="/icons/trash.svg" alt=""> Cancelar sugestão</button>
   <button class="menu-item" data-action="send"><img src="/icons/sent.svg" alt=""> Enviar para pagamento</button>
+  <button class="menu-item" data-action="send-history" hidden><img src="/icons/sent.svg" alt=""> Histórico de envios</button>
   <button class="menu-item" data-action="pay"><img src="/icons/paid.svg" alt=""> Registrar pagamento</button>
   <div class="menu-sep"></div>
   <button class="menu-item" data-action="edit"><img src="/icons/edit.svg" alt=""> Editar conta</button>
@@ -320,5 +337,5 @@ body #accountScopeTabs .account-scope-edit{width:clamp(140px,22vw,280px);min-hei
 <div id="dropZone" class="drop-zone" aria-hidden="true"><div class="drop-zone-content"><img src="/icons/upload.svg" alt=""><strong>Solte um boleto ou comprovante PDF</strong><span>Boletos entram no cadastro; comprovantes mostram as contas elegíveis para sua escolha.</span></div></div>
 <div id="toast" class="toast" role="status"></div>
 <!--LOCAL_AUTH-->
-<script src="/app.js?v=20261130-contas4-renomear-06"></script>
+<script src="/app.js?v=20261130-contas4-envios-07"></script>
 </body></html>
