@@ -54,20 +54,19 @@ class ExcelExportTests(unittest.TestCase):
         )], label="Contas em aberto | Teste", generated=datetime(2026, 11, 6, 16, 30))
         self.assertTrue(book.startswith(b"PK"))
         sheet = xml_sheet(book)
-        self.assertEqual(cell(sheet, "A5").find(".//x:t", NS).text, "BRADESCO AUTO")
-        self.assertEqual(cell(sheet, "A6").find(".//x:t", NS).text, "AGREX")
-        self.assertEqual(cell(sheet, "E5").find(".//x:t", NS).text, "Vencida")
-        self.assertEqual(cell(sheet, "E6").find(".//x:t", NS).text, "Paga")
-        self.assertEqual(cell(sheet, "D5").find("x:v", NS).text, "1589.15")
-        self.assertEqual(cell(sheet, "D6").find("x:v", NS).text, "55.70")
-        self.assertNotEqual(cell(sheet, "C5").get("t"), "inlineStr")
-        self.assertIsNone(cell(sheet, "F6").find("x:v", NS))
-        self.assertEqual(cell(sheet, "A1").find(".//x:t", NS).text,
-                         "CONTROLE DE CONTAS  /  EXPORTAÇÃO")
-        self.assertIn("Contas em aberto", cell(sheet, "A2").find(".//x:t", NS).text)
-        self.assertIsNotNone(sheet.find("x:autoFilter", NS))
-        self.assertEqual(sheet.find("x:autoFilter", NS).get("ref"), "A4:G6")
-        self.assertEqual(sheet.find("x:sheetViews/x:sheetView/x:pane", NS).get("ySplit"), "4")
+        self.assertEqual(cell(sheet, "A2").find(".//x:t", NS).text, "BRADESCO AUTO")
+        self.assertEqual(cell(sheet, "A3").find(".//x:t", NS).text, "AGREX")
+        self.assertEqual(cell(sheet, "E2").find(".//x:t", NS).text, "Vencida")
+        self.assertEqual(cell(sheet, "E3").find(".//x:t", NS).text, "Paga")
+        self.assertEqual(cell(sheet, "D2").find("x:v", NS).text, "1589.15")
+        self.assertEqual(cell(sheet, "D3").find("x:v", NS).text, "55.70")
+        self.assertNotEqual(cell(sheet, "C2").get("t"), "inlineStr")
+        self.assertIsNone(cell(sheet, "F3").find("x:v", NS))
+        self.assertEqual(cell(sheet, "A1").find(".//x:t", NS).text, "Fornecedor")
+        self.assertEqual(cell(sheet, "F1").find(".//x:t", NS).text, "Último envio")
+        self.assertIsNone(sheet.find("x:mergeCells", NS))
+        self.assertEqual(sheet.find("x:autoFilter", NS).get("ref"), "A1:F3")
+        self.assertEqual(sheet.find("x:sheetViews/x:sheetView/x:pane", NS).get("ySplit"), "1")
 
     def test_text_is_not_excel_formula_and_invalid_xml_removed(self):
         book = e.build_xlsx([entry(
@@ -76,11 +75,11 @@ class ExcelExportTests(unittest.TestCase):
             valor=12.0,
         )])
         sheet = xml_sheet(book)
-        supplier = cell(sheet, "A5")
+        supplier = cell(sheet, "A2")
         self.assertEqual(supplier.get("t"), "inlineStr")
         self.assertIsNone(supplier.find("x:f", NS))
         self.assertTrue(supplier.find(".//x:t", NS).text.startswith("=HYPERLINK("))
-        self.assertEqual(cell(sheet, "B5").find(".//x:t", NS).text,
+        self.assertEqual(cell(sheet, "B2").find(".//x:t", NS).text,
                          "Teste&<tag>com conteúdo")
 
     def test_limits_are_enforced(self):
