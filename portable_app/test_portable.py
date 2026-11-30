@@ -64,6 +64,28 @@ class PortableDataTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_import_commit_returns_without_waiting_for_ocr_training(self):
+        from portable_app import pdf_workflows as flow
+        raw = self._real_pdf("BOLETO TESTE FILA RAPIDA")
+        fields = {"fornecedor": "FORNECEDOR TESTE", "valor": 150.50,
+                  "vencimento": "2026-12-05"}
+        preview = flow.preview(raw, "teste.pdf", self.root,
+                               lambda path: {"fields": dict(fields)})
+        with patch.object(s, "_async_learning_enabled", return_value=True), \
+             patch.object(s.r2_bridge, "enabled", return_value=True), \
+             patch.object(s.r2_bridge, "metadata", return_value=None), \
+             patch.object(s.r2_bridge, "write_pdf", return_value={}) as upload, \
+             patch.object(s.pdf_intelligence, "learn_from_confirmed") as learn:
+            saved = s.create_account_from_preview(dict(fields, ticket=preview["ticket"]))
+            upload.assert_called_once_with(saved["id"], raw)
+            learn.assert_not_called()
+        self.assertTrue(saved["learning"]["queued"])
+        self.assertTrue((s._learning_dir() / (saved["learning"]["job_id"] + ".json")).exists())
+        with s.connection() as conn:
+            self.assertEqual(Path(s.account(conn, saved["id"])["pdf_conta"]).read_bytes(), raw)
+        with self.assertRaises(ValueError):
+            flow.take_preview(preview["ticket"])
+
     def test_layout_learning_queue_preserves_example_without_blocking(self):
         original = self.root / "confirmed.pdf"
         original.write_bytes(b"%PDF-1.4\nexample")
