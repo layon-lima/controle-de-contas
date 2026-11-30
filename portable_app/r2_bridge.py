@@ -72,15 +72,22 @@ def _boto3():
 
 
 def _client(cfg):
+    # Reuse HTTP/TLS connections across metadata checks and PDF uploads.
+    return _shared_client(cfg["account"], cfg["key"], cfg["secret"])
+
+
+@lru_cache(maxsize=4)
+def _shared_client(account, key, secret):
     boto3, Config = _boto3()
     return boto3.client(
         "s3",
-        endpoint_url=f"https://{cfg['account']}.r2.cloudflarestorage.com",
-        aws_access_key_id=cfg["key"],
-        aws_secret_access_key=cfg["secret"],
+        endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
+        aws_access_key_id=key,
+        aws_secret_access_key=secret,
         region_name="auto",
         config=Config(signature_version="s3v4", connect_timeout=8,
-                      read_timeout=18, retries={"max_attempts": 2}),
+                      read_timeout=18, max_pool_connections=12,
+                      retries={"max_attempts": 2}),
     )
 
 
@@ -127,13 +134,13 @@ def metadata(account_id: int, *, fresh=False):
     cfg = _config()
     if cfg is None:
         return None
-    if account_id not in existing_ids():
-        return None
     now = time.monotonic()
     with CACHE_LOCK:
         hit = HEAD_CACHE.get(account_id)
         if hit and not fresh and now - hit[0] < 90:
             return hit[1]
+    # HEAD the specific key directly. Listing the entire bucket first
+    # unnecessarily delayed each confirmed import.
     try:
         data = _client(cfg).head_object(Bucket=cfg["bucket"], Key=_key(account_id))
         meta = {
@@ -199,6 +206,10 @@ def write_pdf(account_id: int, content: bytes, pdf_pages: int = 0):
     except Exception as exc:
         raise R2Unavailable("Falha ao enviar PDF ao R2.") from exc
     invalidate(account_id)
+    with CACHE_LOCK:
+        HEAD_CACHE[account_id] = (time.monotonic(), {
+            "hash": digest, "size": len(content), "pages": max(0, int(pdf_pages)),
+        })
     return {"hash": digest, "size": len(content)}
 
 
