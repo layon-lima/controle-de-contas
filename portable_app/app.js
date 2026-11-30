@@ -490,7 +490,8 @@ function normalizePayrollName(name){
 }
 function matchPayrollEmployee(name){
   const key=normalizePayrollName(name);
-  return key?payrollEmployees.find(e=>normalizePayrollName(e.nome)===key):null;
+  const matches=key?payrollEmployees.filter(e=>normalizePayrollName(e.nome)===key):[];
+  return matches.length===1?matches[0]:null;
 }
 function startDetectedHolerite(preview){
   const hint=preview?.holerite_sugestao||{};
@@ -498,7 +499,7 @@ function startDetectedHolerite(preview){
   setModule('holerites');
   const identified=String(hint.funcionario_sugestao||'').trim();
   const existing=matchPayrollEmployee(identified);
-  if(existing?.chave_pix){
+  if(String(existing?.chave_pix||'').trim()){
     accountModal(null,preview,null,{payroll:true,employee:existing});
     notice('Funcionário reconhecido: '+existing.nome+'. Chave Pix recuperada.',false,7000);
     return;
@@ -560,9 +561,11 @@ function startDetectedHolerite(preview){
     const selected=payrollEmployees.find(e=>
       e.id===Number($('payrollRecognizedExisting').value));
     $('payrollRecognitionNameField').hidden=Boolean(selected);
+    $('payrollRecognitionNameField').style.display=selected?'none':'';
     $('payrollRecognizedName').required=!selected;
     const needsPix=!selected||!String(selected.chave_pix||'').trim();
     $('payrollRecognitionPixField').hidden=!needsPix;
+    $('payrollRecognitionPixField').style.display=needsPix?'':'none';
     $('payrollRecognizedPix').required=needsPix;
     $('payrollRecognitionHint').textContent=selected
       ?(selected.chave_pix
@@ -587,9 +590,19 @@ function startDetectedHolerite(preview){
         status.textContent='A IA não identificou um nome com segurança. Confira o PDF e corrija manualmente.';
         return;
       }
+      // A resposta da IA pode chegar depois de o usuário trocar de formulário.
+      if($('payrollAIMessage')!==status||activePreviewTicket!==preview.ticket||
+         !$('backdrop').classList.contains('show'))return;
       const name=String(result.funcionario_nome).trim();
-      $('payrollRecognizedName').value=name;
       const match=matchPayrollEmployee(name);
+      if(String(match?.chave_pix||'').trim()){
+        // Mesmo fluxo de um funcionário reconhecido pelo OCR: não pedir Pix
+        // novamente nem exigir um clique intermediário para o holerite.
+        accountModal(null,preview,null,{payroll:true,employee:match});
+        notice('Funcionário reconhecido: '+match.nome+'. Chave Pix recuperada.',false,7000);
+        return;
+      }
+      $('payrollRecognizedName').value=name;
       $('payrollRecognizedExisting').value=match?String(match.id):'';
       updateRecognition();
       status.textContent='Nome identificado: '+name+'. Confira e informe a chave Pix se for novo.';
