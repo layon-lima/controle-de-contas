@@ -221,22 +221,71 @@ def record_send(conn, aid, now, origin):
     conn.execute("INSERT INTO account_send_history(account_id,sent_at,origin) VALUES(?,?,?)",(aid,now,origin))
 
 
-def latest_send_events(conn):
-    if not send_history_exists(conn):
+def send_timestamp(value):
+    try:
+        return datetime.fromisoformat(str(value).replace("Z","+00:00")).timestamp()
+    except (ValueError,TypeError,OverflowError,OSError):
+        return float("-inf")
+
+
+def staff_send_events(conn):
+    # O registro idempotente do motor é a prova de envio confirmado,
+    # inclusive para pagamentos gerados antes da criação da coluna visual.
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_payment_operations'").fetchone():
         return {}
-    return {int(r["account_id"]):dict(r) for r in conn.execute("""
-        SELECT h.account_id,h.sent_at FROM account_send_history h
-        JOIN (SELECT account_id,MAX(id) AS last_id FROM account_send_history GROUP BY account_id) latest
-        ON h.id=latest.last_id
-    """)}
+    result={}
+    for row in conn.execute("SELECT signature,created_at FROM staff_payment_operations ORDER BY created_at,operation"):
+        try:
+            signature=json.loads(row["signature"])
+            if not isinstance(signature,list) or not signature or not all(
+                    isinstance(item,list) and len(item) in (3,4) and type(item[0]) is int
+                    and item[0]>0 for item in signature):
+                continue  # Exclui operações de restauração de reservas antigas.
+            sent=datetime.fromisoformat(row["created_at"])
+            # CURRENT_TIMESTAMP do SQLite é UTC, não o horário local da VPS.
+            sent_at=sent.isoformat() if sent.tzinfo else sent.isoformat()+"+00:00"
+        except (ValueError,TypeError):
+            continue
+        for aid in {item[0] for item in signature}:
+            result.setdefault(aid,[]).append({"sent_at":sent_at,"origin":"staff"})
+    return result
+
+
+def latest_send_events(conn):
+    staff=staff_send_events(conn)
+    result={}
+    if send_history_exists(conn):
+        for row in conn.execute("""
+            SELECT h.account_id,h.sent_at,h.origin FROM account_send_history h
+            JOIN (SELECT account_id,origin,MAX(id) AS last_id FROM account_send_history
+                  GROUP BY account_id,origin) latest ON h.id=latest.last_id
+        """):
+            aid=int(row["account_id"])
+            if row["origin"]=="staff" and aid in staff:
+                continue  # O mesmo envio já consta no registro de operações.
+            if aid not in result or send_timestamp(row["sent_at"])>send_timestamp(result[aid]["sent_at"]):
+                result[aid]=dict(row)
+    for aid,events in staff.items():
+        newest=max(events,key=lambda e:send_timestamp(e["sent_at"]))
+        if aid not in result or send_timestamp(newest["sent_at"])>=send_timestamp(result[aid]["sent_at"]):
+            result[aid]=newest
+    return result
 
 
 def send_history(conn, aid):
     info=account(conn,aid)
     events=[dict(r) for r in conn.execute("SELECT sent_at,origin FROM account_send_history WHERE account_id=? ORDER BY id DESC",(aid,))] if send_history_exists(conn) else []
+    staff=staff_send_events(conn).get(aid,[])
+    if staff:
+        # Ambos os registros são gravados na mesma transação nos envios novos.
+        # Usar o ledger confirmado como fonte única dos envios de funcionários.
+        events=[e for e in events if e["origin"]!="staff"]+staff
     previous=str(info.get("enviado_pagamento_em") or "").strip()
-    if previous and not any(e["sent_at"]==previous for e in events):
+    if previous and not any(send_timestamp(e["sent_at"])==send_timestamp(previous) for e in events):
         events.append({"sent_at":previous,"origin":"legacy"})
+    confirmed={send_timestamp(e["sent_at"]) for e in events if e["origin"]!="legacy"}
+    events=[e for e in events if e["origin"]!="legacy" or send_timestamp(e["sent_at"]) not in confirmed]
+    events.sort(key=lambda e:send_timestamp(e["sent_at"]),reverse=True)
     return {"events":events}
 
 
@@ -302,7 +351,8 @@ def list_accounts():
         item["suggested_at"] = activities.get(item["id"], {}).get("suggested_at")
         # A coluna legada preserva o primeiro envio; o relógio visual usa o último.
         active_send = str(item.get("enviado_pagamento_em") or "").strip()
-        item["last_sent_at"] = (latest_sends.get(item["id"],{}).get("sent_at") or active_send) if active_send else ""
+        known_send=latest_sends.get(item["id"],{}).get("sent_at") or ""
+        item["last_sent_at"] = max((known_send,active_send),key=send_timestamp) if active_send else ""
         item["send_age_seconds"] = send_age_seconds(item["last_sent_at"]) if item["status"]!="Paga" and active_send else None
         item["has_send_history"] = bool(active_send or item["id"] in latest_sends)
         output.append(item)
