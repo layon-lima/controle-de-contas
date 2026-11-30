@@ -745,6 +745,47 @@ def staff_payment_send(data):
     return {"sent": True, "operation": operation, "count": len(prepared)}
 
 
+def restore_legacy_staff_discount(data):
+    """Restore a previously reduced unpaid payroll, never train OCR or pay."""
+    from decimal import Decimal
+    operation = str(data.get("operation") or "")
+    if not re.fullmatch(r"[a-f0-9]{32}", operation):
+        raise ValueError("Operação inválida.")
+    aid = int(data["id"])
+    eid = int(data["employee_id"])
+    before = Decimal(str(data["before"]))
+    after = Decimal(str(data["after"]))
+    sent = data.get("sent")
+    if (type(sent) is not bool or not before.is_finite() or not after.is_finite()
+            or before <= 0 or after <= before or after > 1000000000
+            or before != before.quantize(Decimal("0.01"))
+            or after != after.quantize(Decimal("0.01"))):
+        raise ValueError("Valores da restauração inválidos.")
+    signature = json.dumps(["legacy-release",aid,eid,str(before),str(after),sent])
+    with LOCK, connection(write=True) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""CREATE TABLE IF NOT EXISTS staff_payment_operations(
+            operation TEXT PRIMARY KEY, signature TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        previous = conn.execute("SELECT signature FROM staff_payment_operations WHERE operation=?",(operation,)).fetchone()
+        if previous:
+            if previous[0] != signature:
+                raise ValueError("Operação incompatível.")
+            return {"restored":True,"id":aid}
+        info = account(conn, aid)
+        payroll = holerites.linked_one(conn, aid)
+        if not payroll or int(payroll["funcionario_id"]) != eid:
+            raise ValueError("Funcionário do holerite mudou.")
+        if Decimal(str(info["valor"])) != before or bool(str(info.get("enviado_pagamento_em") or "").strip()) != sent:
+            raise ValueError("Valor ou situação do envio mudou. Confira antes de restaurar.")
+        if conn.execute("SELECT 1 FROM pagamentos WHERE conta_id=? AND TRIM(COALESCE(data_pagamento,''))<>''",(aid,)).fetchone():
+            raise ValueError("Holerite já pago. Não será restaurado.")
+        # Invalidate a prior unpaid send only with explicit approval from Central.
+        conn.execute("UPDATE contas SET valor=?,enviado_pagamento_em=NULL,atualizado_em=? WHERE id=?",(float(after),stamp(),aid))
+        conn.execute("INSERT INTO staff_payment_operations(operation,signature) VALUES(?,?)",(operation,signature))
+    return {"restored":True,"id":aid}
+
+
 def batch_pay(data):
     ids = _batch_ids(data)
     date_paid = str(data.get("data_pagamento") or "")
@@ -1560,6 +1601,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if self.command == "POST" and route == "/api/batch/confirm-send":
                     self._json({"ok": True, **confirm_batch_send(self._body())})
+                    return
+                if self.command == "POST" and route == "/api/staff/restore-legacy-discount":
+                    self._json({"ok":True, **restore_legacy_staff_discount(self._body())})
                     return
                 if self.command == "POST" and route == "/api/staff/payment-send":
                     self._json({"ok": True, **staff_payment_send(self._body())})
