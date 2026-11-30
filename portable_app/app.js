@@ -9,7 +9,7 @@ let payrollEmployees=[], moduleActive='contas';
 const ACCOUNT_SCOPES=[
   {id:'gestao01',label:'01 Gestão de Ativos',supplier:'01 GESTAO E RECUPERACAO DE ATIVOS LTDA'}
 ];
-let accountScope='main';
+let accountScope='main',scopeLabels={},scopeLabelGeneration=0,scopeEditing=null;
 function supplierKey(value){
   return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase()
     .replace(/[^A-Z0-9]+/g,' ').trim();
@@ -22,14 +22,48 @@ function accountScopeFor(a){
 function scopedAccounts(){
   return accounts.filter(a=>accountScopeFor(a)===accountScope);
 }
-function accountScopeLabel(){
-  return ACCOUNT_SCOPES.find(scope=>scope.id===accountScope)?.label||'Principal';
+function accountScopeLabel(id=accountScope){
+  return scopeLabels[id]||ACCOUNT_SCOPES.find(scope=>scope.id===id)?.label||'Principal';
 }
 function setAccountScope(scope){
   if(scope!=='main'&&!ACCOUNT_SCOPES.some(s=>s.id===scope))return;
+  if(accountScope===scope)return;
   accountScope=scope;selected=null;
   $('search').value='';activeTab='open';$('status').value='all';
   closeMenu();render();
+}
+function editAccountScope(button){
+  if(scopeEditing)return;
+  const id=button.dataset.scope,previous=accountScopeLabel(id);
+  const input=document.createElement('input');
+  input.type='text';input.className='account-scope-edit';
+  input.value=previous;input.maxLength=80;input.setAttribute('aria-label','Renomear aba');
+  const editor={id,input,saving:false};scopeEditing=editor;
+  button.hidden=true;button.after(input);
+  function close(){
+    if(scopeEditing!==editor)return;
+    scopeEditing=null;input.remove();button.hidden=false;render();
+  }
+  input.addEventListener('blur',()=>{if(!editor.saving)close();});
+  input.addEventListener('keydown',async e=>{
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(!editor.saving)close();return;}
+    if(e.key!=='Enter'||editor.saving||e.isComposing)return;
+    e.preventDefault();e.stopPropagation();
+    const label=input.value.trim();
+    if(!label){notice('Informe um nome para a aba.',true);return;}
+    if(label===previous){close();return;}
+    editor.saving=true;input.readOnly=true;
+    try{
+      const result=await api('/api/settings/account-scope-label','POST',{scope_id:id,label,previous});
+      scopeLabelGeneration++;
+      scopeLabels=result.scope_labels||{...scopeLabels,[id]:label};
+      close();
+    }catch(error){
+      editor.saving=false;input.readOnly=false;notice(error.message||String(error),true);
+      input.focus();input.select();
+    }
+  });
+  input.focus();input.select();
 }
 function renderAccountScopes(){
   const nav=$('accountScopeTabs');if(!nav)return;
@@ -37,13 +71,18 @@ function renderAccountScopes(){
     for(const scope of [{id:'main',label:'Principal'},...ACCOUNT_SCOPES]){
       const button=document.createElement('button');
       button.type='button';button.dataset.scope=scope.id;button.setAttribute('role','tab');
-      button.textContent=scope.label;
-      button.title=scope.supplier||'Contas sem controle exclusivo';
+      button.textContent=accountScopeLabel(scope.id);
+      button.title=(scope.supplier||'Contas sem controle exclusivo')+' · Dois cliques para renomear';
       button.addEventListener('click',()=>setAccountScope(scope.id));
+      button.addEventListener('dblclick',e=>{e.preventDefault();e.stopPropagation();editAccountScope(button);});
+      button.addEventListener('keydown',e=>{if(e.key==='F2'){e.preventDefault();editAccountScope(button);}});
       nav.appendChild(button);
     }
   }
-  for(const b of nav.children)b.setAttribute('aria-selected',String(b.dataset.scope===accountScope));
+  for(const b of nav.querySelectorAll('button[data-scope]')){
+    b.setAttribute('aria-selected',String(b.dataset.scope===accountScope));
+    b.textContent=accountScopeLabel(b.dataset.scope);
+  }
 }
 
 let activePreviewTicket=null;
@@ -481,12 +520,13 @@ function notice(message,error=false,duration=4200){
 }
 let reloadGeneration=0,accountImportRefresh=null;
 async function reload(){
-  const generation=++reloadGeneration;
+  const generation=++reloadGeneration, labelGeneration=scopeLabelGeneration;
   const [data,payroll]=await Promise.all([
     api('/api/accounts'),api('/api/holerites')
   ]);
   if(generation!==reloadGeneration)return accounts;
   accounts=data.accounts||[];
+  if(labelGeneration===scopeLabelGeneration&&data.scope_labels)scopeLabels=data.scope_labels;
   payrollEmployees=payroll.funcionarios||[];
   if(selected&&!accounts.some(a=>a.id===selected))selected=null;
   render();
@@ -788,7 +828,7 @@ function render(){
   $('paidCard').setAttribute('aria-pressed',String(activeTab==='paid'));
   $('backToOpen').hidden=activeTab!=='paid';
   const title=activeTab==='paid'?'Contas pagas':'Visão geral';
-  $('listTitle').textContent=accountScope==='main'?title:accountScopeLabel()+' · '+title;
+  $('listTitle').textContent=accountScope==='main'&&accountScopeLabel()==='Principal'?title:accountScopeLabel()+' · '+title;
   const visible=filteredAccountsForView();
   $('count').textContent=visible.length+' registros';
   const body=$('rows');body.replaceChildren();
