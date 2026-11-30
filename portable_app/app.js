@@ -163,7 +163,7 @@ async function autoSaveFinalPdfToWindows(id,info){
   return serializeWindowsWrite(async()=>{
     try{
       const pdf=await fetchFinalPdfFromServer(id);
-      const result=await copyOrQueueWindowsPDF(pdf,info,id);
+      const result=await copyPDFToWindowsFolder(pdf,info,id);
       if(result?.saved){
         await removeWindowsCopyPending(id).catch(()=>{});
       }else{
@@ -177,6 +177,16 @@ async function autoSaveFinalPdfToWindows(id,info){
       return {saved:false,queued:true,error:error.message||String(error)};
     }
   });
+}
+// Persistir a pendência antes de liberar a conferência. A VPS/R2 já
+// confirmou o cadastro; a cópia local não deve atrasar o próximo OCR.
+async function enqueueImportedWindowsCopy(id,info){
+  if(!/Windows/i.test(navigator.userAgent||''))return;
+  try{await saveWindowsCopyPending(null,info,id);}
+  catch(error){console.warn('CONTAS 4: fila local indisponível; manifesto R2 recuperará o PDF.',error);}
+  void autoSaveFinalPdfToWindows(id,info).then(result=>{
+    if(result&&!result.saved&&!result.skipped)console.warn('CONTAS 4: cópia Windows pendente; recuperação automática.',result.error||'');
+  }).catch(error=>console.warn('CONTAS 4: cópia Windows adiada.',error));
 }
 async function windowsExistingPDF(folder,id){
   for await(const [name,handle] of folder.entries()){
@@ -427,15 +437,19 @@ function notice(message,error=false,duration=4200){
   const toast=$('toast');toast.textContent=message;toast.className='toast '+(error?'error':'ok');toast.style.display='block';
   clearTimeout(notice.timer);notice.timer=setTimeout(()=>toast.style.display='none',duration);
 }
+let reloadGeneration=0,accountImportRefresh=null;
 async function reload(){
+  const generation=++reloadGeneration;
   const [data,payroll]=await Promise.all([
     api('/api/accounts'),api('/api/holerites')
   ]);
+  if(generation!==reloadGeneration)return accounts;
   accounts=data.accounts||[];
   payrollEmployees=payroll.funcionarios||[];
   if(selected&&!accounts.some(a=>a.id===selected))selected=null;
   render();
   renderPayroll();
+  return accounts;
 }
 
 function setModule(module){
@@ -1018,12 +1032,9 @@ function accountModal(a,preview=null,rerun=null,opts={}){
         await ensureAutomaticWindowsFolder();
       const route=preview?'/api/import/commit':a?'/api/accounts/'+a.id+'/edit':'/api/accounts';
       const saved=await api(route,'POST',preview?{...values,ticket:preview.ticket}:values);
-      let localCopy=null;
       if(preview?.ticket&&pendingImportPDF?.ticket===preview.ticket){
-        localCopy=await autoSaveFinalPdfToWindows(
-          saved.id||saved.account_id,values
-        );
         pendingImportPDF=null;
+        await enqueueImportedWindowsCopy(saved.id||saved.account_id,values);
       }
       if(saved.warning){
         // Cadastro foi salvo, mas a correcao ainda nao ensinou o leitor.
@@ -1034,13 +1045,15 @@ function accountModal(a,preview=null,rerun=null,opts={}){
         notice(trained?'Conta salva. Aprendizado OCR registrado ('+trained+' campos).':
           'Conta salva. Nenhum novo campo foi aprendido.');
       }else notice(a?'Conta atualizada.':'Conta cadastrada.');
-      if(localCopy?.saved&&!saved.warning)
-        notice('Conta salva no R2 e no Windows.');
-      else if(localCopy&&!localCopy.saved&&!localCopy.skipped)
-        notice('Conta salva na VPS/R2. O Windows ainda não confirmou a cópia; '+
-          'a recuperação será automática quando a pasta estiver acessível.',
-          true,11000);
-      // Salvar/importar nao altera o filtro escolhido pelo usuario.
+      // O commit confirmou banco e R2. Atualizar a lista em paralelo
+      // com a próxima leitura, sem bloquear o fechamento da conferência.
+      if(preview){
+        accountImportRefresh=reload().catch(error=>{
+          console.warn('Conta salva; atualização da lista adiada.',error);
+          return null;
+        });
+        return true;
+      }
       await reload();return true;
     });
   const payrollType=$('isHolerite'), employeeSelect=$('payrollEmployeePick');
