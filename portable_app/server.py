@@ -772,7 +772,8 @@ def register_payment(account_id, data):
         date.fromisoformat(paid_on)
     except ValueError as exc:
         raise ValueError("Data do pagamento inválida.") from exc
-    with connection(write=True) as conn:
+    with LOCK, connection(write=True) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         info = account(conn, account_id)
         already = conn.execute(
             "SELECT 1 FROM pagamentos WHERE conta_id=? AND "
