@@ -86,6 +86,27 @@ class PortableDataTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             flow.take_preview(preview["ticket"])
 
+    def test_restore_legacy_staff_discount_is_idempotent_and_refuses_paid(self):
+        first = s.create_account({
+            "fornecedor":"FUNCIONARIO TESTE", "valor":2215.50,
+            "vencimento":"2026-11-30","holerite":"sim",
+            "funcionario_nome":"Pessoa Teste","pix_padrao":"teste@exemplo.com",
+            "competencia":"2026-11"})
+        with s.connection() as conn:
+            eid=s.holerites.linked_one(conn,first)["funcionario_id"]
+        data={"id":first,"employee_id":eid,"operation":"c"*32,
+              "before":"2215.50","after":"3215.50","sent":False}
+        self.assertTrue(s.restore_legacy_staff_discount(data)["restored"])
+        self.assertTrue(s.restore_legacy_staff_discount(data)["restored"])
+        with s.connection() as conn:
+            self.assertEqual(s.account(conn,first)["valor"],3215.50)
+            self.assertFalse(s.account(conn,first)["enviado_pagamento_em"])
+        s.register_payment(first,{"data_pagamento":"2026-11-30"})
+        with self.assertRaises(ValueError):
+            s.restore_legacy_staff_discount({**data,"operation":"d"*32,"before":"3215.50","after":"4215.50"})
+        with s.connection() as conn:
+            self.assertEqual(s.account(conn,first)["valor"],3215.50)
+
     def test_staff_payment_send_atomic_idempotent_and_shared_paid_state(self):
         first = s.create_account({"fornecedor":"FUNCIONARIO TESTE","valor":2000,"vencimento":"2026-11-30"})
         second = s.create_account({"fornecedor":"FUNCIONARIO TESTE","valor":500,"vencimento":"2026-11-30"})
