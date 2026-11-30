@@ -234,6 +234,13 @@ table{min-width:0}.vendor-name{min-width:0}
 .payroll-form-box #payrollNewFields[hidden],#payrollFields[hidden]{display:none!important}
 @media(max-width:760px){.module-tabs{width:100%}.module-tabs button{flex:1}.payroll-toolbar{width:100%}.payroll-search{width:100%}.payroll-head{padding:11px}.payroll-list{padding:10px}.payroll-month{grid-template-columns:1fr 1fr;gap:6px}.payroll-month>span:nth-child(2){grid-column:1/-1}.payroll-month button{justify-self:end}.payroll-form-box{grid-template-columns:1fr}.payroll-form-box #payrollNewFields{grid-template-columns:1fr}}
 
+
+/* Controles exclusivos: a mesma tabela e os mesmos indicadores por fornecedor. */
+.account-scope-tabs{display:flex;align-items:center;gap:6px;padding:9px 13px;border-bottom:1px solid #e4e8ed;overflow-x:auto;flex:none}
+.account-scope-tabs button{appearance:none;border:1px solid #dce1e7;background:#fff;color:#48586b;border-radius:7px;padding:8px 15px;font-size:12px;font-weight:650;white-space:nowrap;cursor:pointer}
+.account-scope-tabs button[aria-selected="true"]{background:#303740;color:white;border-color:#303740}
+.account-scope-tabs button:hover:not([aria-selected="true"]){background:#f1f4f7}
+
 </style>
 </head>
 <body>
@@ -260,6 +267,7 @@ table{min-width:0}.vendor-name{min-width:0}
     <button type="button" id="tabHolerites" role="tab" aria-selected="false" aria-controls="holeritesView">Holerites</button>
   </nav>
   <main class="surface" id="contasView">
+    <nav class="account-scope-tabs" id="accountScopeTabs" role="tablist" aria-label="Controles de contas"></nav>
     <div class="section-header"><h2 id="listTitle">Visão geral</h2><div><button type="button" class="back-to-open" id="backToOpen" hidden>← Em aberto</button><span class="count">Lançamentos <strong id="count">0 registros</strong></span><button type="button" id="resetColumns" class="reset-columns" title="Voltar às larguras padrão">↺ Restaurar colunas</button></div></div>
     <div class="filters">
       <label>Status <select id="status"><option value="all">Todas</option><option>Vencida</option><option>Próxima</option><option>Em dia</option><option>Paga</option></select></label>
@@ -306,5 +314,5 @@ table{min-width:0}.vendor-name{min-width:0}
 <div id="dropZone" class="drop-zone" aria-hidden="true"><div class="drop-zone-content"><img src="/icons/upload.svg" alt=""><strong>Solte um boleto ou comprovante PDF</strong><span>Boletos entram no cadastro; comprovantes mostram as contas elegíveis para sua escolha.</span></div></div>
 <div id="toast" class="toast" role="status"></div>
 <!--LOCAL_AUTH-->
-<script src="/app.js?v=20261130-contas4-holerite-direto-04"></script>
+<script src="/app.js?v=20261130-contas4-exclusivo-05"></script>
 </body></html>
