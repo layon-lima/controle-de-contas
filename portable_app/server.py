@@ -725,8 +725,11 @@ def create_staff_manual_credit(data):
             WHERE m.employee_id=? AND NOT EXISTS (SELECT 1 FROM pagamentos p WHERE p.conta_id=c.id
             AND TRIM(COALESCE(p.data_pagamento,''))<>'')""",(eid,)).fetchone():
             raise ValueError("Já existe pagamento avulso em aberto. Atualize e utilize esse lançamento.")
+        month_names=("janeiro","fevereiro","março","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro")
+        payment_date=date.fromisoformat(due)
+        payment_label=f"Pagamento mês de {month_names[payment_date.month-1]}/{payment_date.year}"
         values=normalize({"fornecedor":employee["nome"],"valor":str(gross),
-            "vencimento":due,"referencia":"Pagamento avulso","observacoes":"Pagamento avulso de funcionário",
+            "vencimento":due,"referencia":payment_label,"observacoes":payment_label,
             "codigo_pagamento":employee["chave_pix"],"tipo_pagamento":"Pix"})
         columns=",".join(FIELDS)
         placeholders=",".join("?" for _ in FIELDS)
