@@ -226,7 +226,7 @@ async function windowsAlreadyCurrent(root,item){
 }
 async function reconcileAllWindowsPDFs(force=false){
   if(!/Windows/i.test(navigator.userAgent||'')||windowsReconcileRunning)return;
-  if(!force&&Date.now()-windowsLastReconcile<45000)return;
+  if(!force&&(document.hidden||$('backdrop')?.classList.contains('show')||Date.now()-windowsLastReconcile<300000))return;
   const root=await readWindowsBoletoFolder();
   // Pasta precisa ter sido escolhida uma única vez. Se o navegador revogar
   // a permissão, somente um novo clique do usuário pode reativá-la.
@@ -275,7 +275,7 @@ async function retryWindowsCopiesAutomatically(){
   }
 }
 window.addEventListener('focus',retryWindowsCopiesAutomatically);
-setInterval(retryWindowsCopiesAutomatically,60000);
+setInterval(retryWindowsCopiesAutomatically,300000);
 async function windowsFolderPermission(handle,request=false){
   if(!handle)return 'not-configured';
   if(typeof handle.queryPermission!=='function')return 'unsupported';
@@ -1020,7 +1020,12 @@ function accountModal(a,preview=null,rerun=null,opts={}){
     '<form id="accountForm" class="formgrid">'+form+payrollForm+'</form>',
     preview?'Confirmar e salvar PDF':a?'Salvar alterações':'Criar conta',async()=>{
       const form=$('accountForm');
-      if(!form.reportValidity())return false;
+      if(!form.reportValidity()){
+        const invalid=form.querySelector(':invalid');
+        const label=invalid?.closest('label')?.textContent?.trim()||invalid?.name||'campos obrigatórios';
+        notice('Confira antes de salvar: '+label,true,8000);
+        return false;
+      }
       const values=Object.fromEntries(new FormData(form));
       if(values.holerite==='sim'){
         if(!values.competencia)throw new Error('Informe o mês de competência do holerite.');
@@ -1028,8 +1033,10 @@ function accountModal(a,preview=null,rerun=null,opts={}){
           throw new Error('Informe o funcionário do holerite.');
       }
       // Solicitar permissao no clique ANTES da requisicao ao servidor.
-      if(preview?.ticket&&pendingImportPDF?.ticket===preview.ticket)
-        await ensureAutomaticWindowsFolder();
+      if(preview?.ticket&&pendingImportPDF?.ticket===preview.ticket){
+        try{await ensureAutomaticWindowsFolder();}
+        catch(error){console.warn('Cópia Windows pendente; cadastro na VPS continua.',error);}
+      }
       const route=preview?'/api/import/commit':a?'/api/accounts/'+a.id+'/edit':'/api/accounts';
       const saved=await api(route,'POST',preview?{...values,ticket:preview.ticket}:values);
       if(preview?.ticket&&pendingImportPDF?.ticket===preview.ticket){
@@ -1040,6 +1047,8 @@ function accountModal(a,preview=null,rerun=null,opts={}){
         // Cadastro foi salvo, mas a correcao ainda nao ensinou o leitor.
         // Aviso nao pode desaparecer dentro do retorno JSON.
         notice(saved.warning,true,10000);
+      }else if(saved.learning?.queued){
+        notice('Conta salva. Layout enviado para aprendizado.');
       }else if(preview){
         const trained=(saved.learning?.fields||[]).length;
         notice(trained?'Conta salva. Aprendizado OCR registrado ('+trained+' campos).':
@@ -1123,6 +1132,8 @@ function accountModal(a,preview=null,rerun=null,opts={}){
           const value=corrected.fields?.[key];
           if(value===null||value===undefined||String(value).trim()==='')continue;
           input.value=String(value);
+          if(!input.value)continue;
+          input.dispatchEvent(new Event('input',{bubbles:true}));
           input.classList.add('gpt-corrected');
           applied++;
         }
@@ -1774,21 +1785,24 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeMenu();closeMo
 $('cancel').addEventListener('click',()=>closeModal());
 $('backdrop').addEventListener('click',e=>{if(e.target===$('backdrop'))closeModal()});
 $('save').addEventListener('click',async()=>{
-  if(!dialogSave)return;
-  $('save').disabled=true;
+  if(!dialogSave||$('save').disabled)return;
+  const handler=dialogSave,button=$('save'),label=button.textContent;
+  button.disabled=true;button.textContent='Salvando…';
   try{
-    const handler=dialogSave;
     const ok=await handler();
     // Quando o reconhecimento de funcionário abre a conferência do holerite,
     // não fechar o formulário recém-aberto por engano.
     if(ok&&dialogSave===handler)closeModal({saved:true});
   }
   catch(e){notice(e.message||String(e),true)}
-  finally{$('save').disabled=false}
+  finally{if(dialogSave===handler){button.textContent=label;button.disabled=false;}}
 });
 reload().then(()=>retryWindowsCopiesAutomatically())
   .catch(e=>notice('Não foi possível carregar o banco: '+e.message,true));
-setInterval(()=>{
-  if(!$('backdrop').classList.contains('show')&&!$('menu').classList.contains('visible'))
-    reload().catch(()=>{});
-},15000);
+let periodicReloadRunning=false;
+setInterval(async()=>{
+  if(document.hidden||periodicReloadRunning||$('backdrop').classList.contains('show')||$('menu').classList.contains('visible'))return;
+  periodicReloadRunning=true;
+  try{await reload();}catch(error){console.warn('Atualização periódica adiada.',error);}
+  finally{periodicReloadRunning=false;}
+},45000);
