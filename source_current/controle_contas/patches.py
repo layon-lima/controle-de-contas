@@ -1139,9 +1139,12 @@ def _enriquecer_documento_textual(caminho: str | Path, dados: dict) -> tuple[dic
 # usuário corrigiu. Em um layout conhecido, o sistema lê primeiro essas regiões;
 # se não houver confiança suficiente, volta automaticamente para o leitor genérico.
 
-_LAYOUT_V2 = LayoutLearningV2(paths.APP_DATA_DIR, tesseract_locator=_localizar_tesseract)
+# No servidor o volume /data/ControleContas permanece entre atualizações.
+# O desktop continua usando a pasta original.
+_LAYOUT_DATA_DIR = Path(os.environ.get("CONTAS_APP_DIR") or paths.APP_DATA_DIR)
+_LAYOUT_V2 = LayoutLearningV2(_LAYOUT_DATA_DIR, tesseract_locator=_localizar_tesseract)
 
-_ARQUIVO_APRENDIZADO = paths.APP_DATA_DIR / "aprendizado_layouts.json"
+_ARQUIVO_APRENDIZADO = _LAYOUT_DATA_DIR / "aprendizado_layouts.json"
 _ASSINATURA_CACHE: dict[tuple[str, int, int], dict] = {}
 _APRENDIZADO_MEMORIA: dict | None = None
 _CAMPOS_APRENDIVEIS = ("recebedor", "pagador", "referencia")
@@ -1816,7 +1819,8 @@ def _analisar_pdf_com_ocr_melhorado(caminho: str | Path):
     dados, campos_aprendidos_v1 = _aplicar_aprendizado_layout(caminho, dados)
     try:
         dados, campos_aprendidos_v2 = _LAYOUT_V2.apply(caminho, dados)
-    except Exception:
+    except Exception as exc:
+        print("Falha ao aplicar layout V2:", str(exc), file=sys.stderr)
         campos_aprendidos_v2 = set()
 
     for campo, valor_forte in valores_fortes_texto.items():
