@@ -1032,16 +1032,15 @@ function accountModal(a,preview=null,rerun=null,opts={}){
         if(!values.funcionario_id&&!String(values.funcionario_nome||'').trim())
           throw new Error('Informe o funcionário do holerite.');
       }
-      // Solicitar permissao no clique ANTES da requisicao ao servidor.
-      if(preview?.ticket&&pendingImportPDF?.ticket===preview.ticket){
-        try{await ensureAutomaticWindowsFolder();}
-        catch(error){console.warn('Cópia Windows pendente; cadastro na VPS continua.',error);}
-      }
+      // A autorização do Windows é independente do cadastro. Nunca esperar
+      // seletor de pasta, IndexedDB ou permissão antes de confirmar a conta.
+      const copyAfterCommit=Boolean(preview?.ticket&&pendingImportPDF?.ticket===preview.ticket);
       const route=preview?'/api/import/commit':a?'/api/accounts/'+a.id+'/edit':'/api/accounts';
       const saved=await api(route,'POST',preview?{...values,ticket:preview.ticket}:values);
-      if(preview?.ticket&&pendingImportPDF?.ticket===preview.ticket){
+      if(copyAfterCommit){
         pendingImportPDF=null;
-        await enqueueImportedWindowsCopy(saved.id||saved.account_id,values);
+        void enqueueImportedWindowsCopy(saved.id||saved.account_id,values)
+          .catch(error=>console.warn('Cópia local adiada; PDF preservado na VPS/R2.',error));
       }
       if(saved.warning){
         // Cadastro foi salvo, mas a correcao ainda nao ensinou o leitor.
