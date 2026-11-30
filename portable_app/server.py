@@ -195,6 +195,60 @@ def rename_account_scope(data):
     return {"scope_labels": labels}
 
 
+def send_history_exists(conn):
+    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_send_history'").fetchone())
+
+
+def ensure_send_history(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS account_send_history(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL,
+        sent_at TEXT NOT NULL, origin TEXT NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_account_send_history ON account_send_history(account_id,id)")
+
+
+def preserve_legacy_send(conn, aid, previous):
+    ensure_send_history(conn)
+    previous = str(previous or "").strip()
+    if previous and not conn.execute("SELECT 1 FROM account_send_history WHERE account_id=? AND sent_at=?", (aid,previous)).fetchone():
+        conn.execute("INSERT INTO account_send_history(account_id,sent_at,origin) VALUES(?,?,'legacy')",(aid,previous))
+
+
+def record_send(conn, aid, now, origin):
+    info = account(conn, aid)
+    if conn.execute("SELECT 1 FROM pagamentos WHERE conta_id=? AND TRIM(COALESCE(data_pagamento,''))<>''",(aid,)).fetchone():
+        raise ValueError("Conta já paga. Não é possível enviá-la novamente.")
+    preserve_legacy_send(conn,aid,info.get("enviado_pagamento_em"))
+    conn.execute("INSERT INTO account_send_history(account_id,sent_at,origin) VALUES(?,?,?)",(aid,now,origin))
+
+
+def latest_send_events(conn):
+    if not send_history_exists(conn):
+        return {}
+    return {int(r["account_id"]):dict(r) for r in conn.execute("""
+        SELECT h.account_id,h.sent_at FROM account_send_history h
+        JOIN (SELECT account_id,MAX(id) AS last_id FROM account_send_history GROUP BY account_id) latest
+        ON h.id=latest.last_id
+    """)}
+
+
+def send_history(conn, aid):
+    info=account(conn,aid)
+    events=[dict(r) for r in conn.execute("SELECT sent_at,origin FROM account_send_history WHERE account_id=? ORDER BY id DESC",(aid,))] if send_history_exists(conn) else []
+    previous=str(info.get("enviado_pagamento_em") or "").strip()
+    if previous and not any(e["sent_at"]==previous for e in events):
+        events.append({"sent_at":previous,"origin":"legacy"})
+    return {"events":events}
+
+
+def send_age_seconds(value):
+    try:
+        sent=datetime.fromisoformat(str(value).replace("Z","+00:00"))
+        now=datetime.now(sent.tzinfo) if sent.tzinfo else datetime.now()
+        return max(0,(now-sent).total_seconds())
+    except (ValueError,TypeError,OverflowError):
+        return None
+
+
 def list_accounts():
     with connection() as conn:
         rows = conn.execute(
@@ -218,6 +272,7 @@ def list_accounts():
     with connection() as conn:
         payroll_links = holerites.linked_accounts(conn)
         scope_labels = account_scope_labels(conn)
+        latest_sends = latest_send_events(conn)
     activities = activity_map()
     output = []
     # A single remote inventory per response, even during a network outage.
@@ -245,6 +300,11 @@ def list_accounts():
         item["pix_padrao"] = payroll["pix_padrao"] if payroll else ""
         item["competencia"] = payroll["competencia"] if payroll else ""
         item["suggested_at"] = activities.get(item["id"], {}).get("suggested_at")
+        # A coluna legada preserva o primeiro envio; o relógio visual usa o último.
+        active_send = str(item.get("enviado_pagamento_em") or "").strip()
+        item["last_sent_at"] = (latest_sends.get(item["id"],{}).get("sent_at") or active_send) if active_send else ""
+        item["send_age_seconds"] = send_age_seconds(item["last_sent_at"]) if item["status"]!="Paga" and active_send else None
+        item["has_send_history"] = bool(active_send or item["id"] in latest_sends)
         output.append(item)
     return {"accounts": output, "db_available": True, "count": len(output), "scope_labels": scope_labels}
 
@@ -611,6 +671,8 @@ def remove_account(account_id):
             conn.execute("DELETE FROM cc_account_tags WHERE account_id=?", (account_id,))
         if holerites.tables_exist(conn):
             conn.execute("DELETE FROM holerite_lancamentos WHERE conta_id=?", (account_id,))
+        if send_history_exists(conn):
+            conn.execute("DELETE FROM account_send_history WHERE account_id=?", (account_id,))
         conn.execute("DELETE FROM contas WHERE id=?", (account_id,))
 
 
@@ -658,13 +720,15 @@ def confirm_send(account_id, nonce):
         record = PENDING.pop(str(nonce), None)
     if record is None or record[0] != account_id or record[1] < time.monotonic():
         raise ValueError("Cópia não confirmada. Repita a ação.")
-    with connection(write=True) as conn:
-        account(conn, account_id)
+    with LOCK, connection(write=True) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now=stamp()
+        record_send(conn,account_id,now,"individual")
         saved = conn.execute(
             "UPDATE contas SET enviado_pagamento_em="
             "COALESCE(NULLIF(TRIM(enviado_pagamento_em),''),?),"
             "atualizado_em=? WHERE id=?",
-            (stamp(), stamp(), account_id)
+            (now, now, account_id)
         )
         if saved.rowcount != 1:
             raise RuntimeError("Envio não foi registrado.")
@@ -715,9 +779,10 @@ def confirm_batch_send(data):
             raise ValueError("Cópia em lote não foi confirmada. Repita.")
         ids = record[0]
         with connection(write=True) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             now = stamp()
             for account_id in ids:
-                account(conn, account_id)
+                record_send(conn,account_id,now,"batch")
                 conn.execute(
                     "UPDATE contas SET enviado_pagamento_em="
                     "COALESCE(NULLIF(TRIM(enviado_pagamento_em),''),?),"
@@ -827,9 +892,11 @@ def staff_payment_send(data):
                 raise ValueError("Valor ou estado de envio alterado. Atualize antes de gerar.")
             if conn.execute("SELECT 1 FROM pagamentos WHERE conta_id=? AND TRIM(COALESCE(data_pagamento,''))<>''", (aid,)).fetchone():
                 raise ValueError("Conta já paga. Atualize antes de gerar.")
+        now=stamp()
         for aid,before,after,already_sent in prepared:
+            record_send(conn,aid,now,"staff")
             conn.execute("UPDATE contas SET valor=?,enviado_pagamento_em=COALESCE(NULLIF(TRIM(enviado_pagamento_em),\'\'),?),atualizado_em=? WHERE id=?",
-                         (float(after),stamp(),stamp(),aid))
+                         (float(after),now,now,aid))
         conn.execute("INSERT INTO staff_payment_operations(operation,signature) VALUES(?,?)", (operation,signature))
     return {"sent": True, "operation": operation, "count": len(prepared)}
 
@@ -869,6 +936,8 @@ def restore_legacy_staff_discount(data):
             raise ValueError("Valor ou situação do envio mudou. Confira antes de restaurar.")
         if conn.execute("SELECT 1 FROM pagamentos WHERE conta_id=? AND TRIM(COALESCE(data_pagamento,''))<>''",(aid,)).fetchone():
             raise ValueError("Holerite já pago. Não será restaurado.")
+        # Preserve the previous send for audit before invalidating it.
+        preserve_legacy_send(conn,aid,info.get("enviado_pagamento_em"))
         # Invalidate a prior unpaid send only with explicit approval from Central.
         conn.execute("UPDATE contas SET valor=?,enviado_pagamento_em=NULL,atualizado_em=? WHERE id=?",(float(after),stamp(),aid))
         conn.execute("INSERT INTO staff_payment_operations(operation,signature) VALUES(?,?)",(operation,signature))
@@ -1926,6 +1995,10 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError as exc:
                         raise ApiError(400, "ID inválido.") from exc
                     op = parts[3] if len(parts) == 4 else ""
+                    if self.command == "GET" and op == "send-history":
+                        with connection() as conn:
+                            self._json({"ok":True, **send_history(conn,account_id)})
+                        return
                     if self.command == "GET" and op == "analyze":
                         mode = urlsplit(self.path).query
                         if mode not in ("", "mode=legacy", "mode=hybrid"):
