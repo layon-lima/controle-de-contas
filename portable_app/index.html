@@ -244,6 +244,8 @@ body #accountScopeTabs button[data-scope]{background:#fff!important;color:#353b4
 body #accountScopeTabs button[data-scope][aria-selected="true"]{background:#303740!important;color:#fff!important;border-color:#303740!important}
 body #accountScopeTabs button[data-scope]:hover:not([aria-selected="true"]){background:#f1f4f7!important;color:#353b44!important}
 body #accountScopeTabs button[data-scope][aria-selected="true"]:hover{background:#303740!important;color:#fff!important}
+#accountScopeTabs button[hidden]{display:none!important}
+body #accountScopeTabs .account-scope-edit{width:clamp(140px,22vw,280px);min-height:34px;flex:none;padding:7px 10px;border:1px solid #8b98a6!important;border-radius:6px!important;background:white!important;color:#303740!important;font:inherit;outline-offset:2px}
 
 </style>
 </head>
@@ -318,5 +320,5 @@ body #accountScopeTabs button[data-scope][aria-selected="true"]:hover{background
 <div id="dropZone" class="drop-zone" aria-hidden="true"><div class="drop-zone-content"><img src="/icons/upload.svg" alt=""><strong>Solte um boleto ou comprovante PDF</strong><span>Boletos entram no cadastro; comprovantes mostram as contas elegíveis para sua escolha.</span></div></div>
 <div id="toast" class="toast" role="status"></div>
 <!--LOCAL_AUTH-->
-<script src="/app.js?v=20261130-contas4-exclusivo-05"></script>
+<script src="/app.js?v=20261130-contas4-renomear-06"></script>
 </body></html>
