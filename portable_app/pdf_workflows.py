@@ -12,6 +12,7 @@ import secrets
 import shutil
 import time
 from datetime import date
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import RLock
 from typing import Callable
@@ -188,6 +189,7 @@ def check_duplicate(conn, pdf: Path, fields: dict, exclude_id: int | None = None
     incoming_amount = round(float(fields.get("valor") or 0), 2)
     incoming_due = str(fields.get("vencimento") or "")
     incoming_supplier = " ".join(str(fields.get("fornecedor") or "").casefold().split())
+    remote_candidates = []
     for row in conn.execute(
         "SELECT id,pdf_conta,fornecedor,valor,vencimento FROM contas"
     ):
@@ -218,12 +220,15 @@ def check_duplicate(conn, pdf: Path, fields: dict, exclude_id: int | None = None
             or (same_supplier and (same_amount or same_due))
         ):
             continue
+        remote_candidates.append(aid)
+
+    def check_remote(aid):
         meta = remote_metadata(aid)
         if not meta:
-            continue
+            return
         size = int(meta.get("size") or 0)
         if size and size != incoming_size:
-            continue
+            return
         digest = str(meta.get("hash") or "").lower()
         if digest:
             if digest == incoming_hash:
@@ -234,6 +239,15 @@ def check_duplicate(conn, pdf: Path, fields: dict, exclude_id: int | None = None
             content = remote_read(aid)
             if len(content) == incoming_size and hashlib.sha256(content).hexdigest() == incoming_hash:
                 raise ValueError("Este PDF ja esta cadastrado na conta " + str(aid) + " (R2).")
+
+    # All candidate checks must succeed; parallel reads do not relax duplicate
+    # protection. SQLite rows stay in the request thread.
+    if len(remote_candidates) > 1:
+        with ThreadPoolExecutor(max_workers=min(6, len(remote_candidates))) as pool:
+            for _ in pool.map(check_remote, remote_candidates):
+                pass
+    elif remote_candidates:
+        check_remote(remote_candidates[0])
 
 
 def merge_receipt(original_pdf: Path | None, receipt_bytes: bytes,
