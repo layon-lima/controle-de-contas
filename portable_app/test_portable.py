@@ -522,6 +522,34 @@ class PortableDataTests(unittest.TestCase):
             "RECEBEDOR: RECEITA FEDERAL\n\nVALOR: R$ 270,35",
         )
 
+    def test_send_history_tracks_resend_batch_and_paid_state(self):
+        old="2026-11-20T09:00:00"
+        with s.connection(write=True) as conn:
+            conn.execute("UPDATE contas SET enviado_pagamento_em=? WHERE id=1",(old,))
+        with s.connection() as conn:
+            self.assertEqual(s.send_history(conn,1)["events"],[{"sent_at":old,"origin":"legacy"}])
+        ready=s.prepare_send(1)
+        with patch.object(s,"stamp",return_value="2026-11-25T10:00:00"):
+            s.confirm_send(1,ready["nonce"])
+        batch=s.prepare_batch_send({"ids":[1]})
+        with patch.object(s,"stamp",return_value="2026-11-26T10:00:00"):
+            s.confirm_batch_send({"nonce":batch["nonce"]})
+        with s.connection() as conn:
+            events=s.send_history(conn,1)["events"]
+            self.assertEqual([e["origin"] for e in events],["batch","individual","legacy"])
+            self.assertEqual(s.account(conn,1)["enviado_pagamento_em"],old)
+        row=s.list_accounts()["accounts"][0]
+        self.assertEqual(row["last_sent_at"],"2026-11-26T10:00:00")
+        self.assertTrue(row["has_send_history"])
+        s.register_payment(1,{"data_pagamento":date.today().isoformat()})
+        row=s.list_accounts()["accounts"][0]
+        self.assertEqual(row["status"],"Paga")
+        self.assertIsNone(row["send_age_seconds"])
+        with self.assertRaises(ValueError):
+            s.confirm_send(1,s.prepare_send(1)["nonce"])
+        with s.connection() as conn:
+            self.assertEqual(len(s.send_history(conn,1)["events"]),3)
+
     def test_send_is_not_persisted_until_acknowledgment(self):
         ready = s.prepare_send(1)
         self.assertIn("VALOR: R$ 123,45", ready["text"])
