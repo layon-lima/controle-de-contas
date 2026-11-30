@@ -78,6 +78,23 @@ class WindowsRetroTests(unittest.TestCase):
         self.assertNotIn("pdf_conta", str(result))
         self.assertNotIn("/Windows/", str(result))
 
+    def test_manifest_remote_metadata_parallel_preserves_order_and_hashes(self):
+        import threading
+        fake = FakeR2(known=[2, 3])
+        fake.files = {2: b"%PDF-1.4\nremoto 2", 3: b"%PDF-1.4\nremoto 3"}
+        barrier = threading.Barrier(2, timeout=5)
+        original = fake.metadata
+        def metadata(account_id):
+            barrier.wait()
+            return original(account_id)
+        fake.metadata = metadata
+        result = sync.pdf_manifest(self.conn, fake)
+        self.assertEqual([row["id"] for row in result["items"]], [1, 2, 3])
+        self.assertEqual(result["missing_source"], 0)
+        self.assertEqual(result["r2_missing"], 1)
+        for row in result["items"][1:]:
+            self.assertEqual(row["sha256"], hashlib.sha256(fake.files[row["id"]]).hexdigest())
+
     def test_r2_legacy_backfill_only_missing_never_overwrites_paid(self):
         fake = FakeR2(known=[2])
         fake.files[2] = b"%PDF-1.4\npago remoto"
