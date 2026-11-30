@@ -103,6 +103,19 @@ class WindowsRetroTests(unittest.TestCase):
         self.assertIn("windowsFileSHA256", script)
         self.assertIn("reload().then(()=>retryWindowsCopiesAutomatically())", script)
 
+    def test_importacao_nao_espera_download_windows_apos_commit(self):
+        script = Path(__file__).with_name("app.js").read_text(encoding="utf-8")
+        start = script.index("async function enqueueImportedWindowsCopy(")
+        end = script.index("async function windowsExistingPDF(", start)
+        queue = script[start:end]
+        self.assertIn("await saveWindowsCopyPending(null,info,id)", queue)
+        self.assertIn("void autoSaveFinalPdfToWindows(id,info)", queue)
+        self.assertNotIn("await autoSaveFinalPdfToWindows", queue)
+        modal = script[script.index("function accountModal("):]
+        self.assertLess(modal.index("const saved=await api(route"), modal.index("await enqueueImportedWindowsCopy("))
+        self.assertIn("accountImportRefresh=reload().catch(", modal)
+        self.assertNotIn("copyOrQueueWindowsPDF(", script)
+
     def test_nunca_considerar_comprovante_inexistente_como_sucesso(self):
         fake = FakeR2(enabled=True)
         result = sync.pdf_manifest(self.conn, fake)
