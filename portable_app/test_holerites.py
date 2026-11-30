@@ -106,6 +106,24 @@ class PayrollTests(unittest.TestCase):
             self.assertEqual(guess["competencia_sugestao"], "2026-10")
         self.assertFalse(h.tables_exist(self.db))
 
+    def test_registered_name_in_document_without_name_label(self):
+        staff = [{"id": 1, "nome": "Maria de Souza", "chave_pix": "pix-exemplo"},
+                 {"id": 2, "nome": "João Oliveira", "chave_pix": "outro-pix"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "generic.pdf"
+            with fitz.open() as doc:
+                page = doc.new_page()
+                page.insert_text((40, 70), "RECIBO DE PAGAMENTO DE SALARIO")
+                page.insert_text((40, 90), "MARIA DE SOUZA")
+                page.insert_text((40, 110), "COMPETENCIA: 11/2026")
+                doc.save(str(path))
+            result = h.detect_from_document("JOAO OLIVEIRA.pdf", path, employees=staff)
+            self.assertTrue(result["detected"])
+            self.assertEqual(result["funcionario_sugestao"], "Maria de Souza")
+        self.assertIsNone(h.registered_employee_in_text("MARIA DE SOUZA E JOAO OLIVEIRA", staff))
+        self.assertIsNone(h.registered_employee_in_text("MARIA DE SOUZAS", staff))
+        self.assertFalse(h.detect_from_document("MARIA DE SOUZA HOLERITE.pdf", employees=staff)["detected"])
+
     def test_holerite_sem_palavra_holerite_no_arquivo_ou_na_pagina(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "documento_83919.pdf"
