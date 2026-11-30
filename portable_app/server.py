@@ -1552,15 +1552,21 @@ class Handler(BaseHTTPRequestHandler):
                     source_pdf, _source_name, _fields = pdf_workflows.take_preview(
                         parsed["ticket"]
                     )
+                    with connection() as conn:
+                        staff = holerites.get_employees(conn)
                     parsed["holerite_sugestao"] = holerites.detect_from_document(
-                        filename, source_pdf, parsed.get("fields")
+                        filename, source_pdf, parsed.get("fields"), employees=staff
                     )
+                    suggested_name = holerites.simplify(parsed["holerite_sugestao"].get("funcionario_sugestao"))
+                    recognized = [e for e in staff if suggested_name and
+                                  holerites.simplify(e["nome"]) == suggested_name]
+                    known_employee = len(recognized) == 1
                     # IA opcional: somente se o usuário tiver ATIVADO a
                     # identificação automática de holerites e autorizado
                     # o envio das imagens do documento à OpenAI.
                     settings = AI_ASSIST.status()
                     if (parsed["holerite_sugestao"]["detected"] and
-                            settings.get("auto_holerites") and settings["consented"]):
+                            not known_employee and settings.get("auto_holerites") and settings["consented"]):
                         try:
                             name_by_ai = AI_ASSIST.payroll_name(source_pdf)
                         except Exception:
