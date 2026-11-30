@@ -6,6 +6,7 @@ Cada hash corresponde aos bytes reais disponíveis na VPS ou no R2.
 from __future__ import annotations
 
 from functools import lru_cache
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
 
@@ -29,12 +30,14 @@ def pdf_manifest(conn, r2, *, max_accounts=30000):
     # Uma listagem R2 por execução, não uma requisição por lançamento.
     remote_ids = set()
     r2_error = False
-    if r2.enabled():
+    remote_enabled = r2.enabled()
+    if remote_enabled:
         try:
             remote_ids = r2.existing_ids()
         except r2.R2Unavailable:
             r2_error = True
     items, missing, pending_cloud = [], 0, 0
+    remote_pending = []
     for row in rows:
         aid = int(row["id"])
         local = Path(str(row["pdf_conta"] or "").strip())
@@ -56,23 +59,36 @@ def pdf_manifest(conn, r2, *, max_accounts=30000):
                 if not remote_file:
                     missing += 1
                     continue
-        if remote_file and not signature:
-            try:
-                metadata = r2.metadata(aid) or {}
-                signature = str(metadata.get("hash") or "")
-                size = int(metadata.get("size") or 0)
-            except (ValueError, r2.R2Unavailable):
-                # O arquivo segue na lista para ser tentado posteriormente.
-                signature, size = "", 0
-        if local_file and not remote_file and r2.enabled() and not r2_error:
+        if local_file and not remote_file and remote_enabled and not r2_error:
             pending_cloud += 1
-        items.append({
+        item = {
             "id": aid,
             "vencimento": str(row["vencimento"] or ""),
             "observacoes": str(row["observacoes"] or ""),
             "sha256": signature,
             "size": size,
-        })
+        }
+        items.append(item)
+        if remote_file and not signature:
+            remote_pending.append(item)
+
+    def read_metadata(item):
+        try:
+            metadata = r2.metadata(item["id"]) or {}
+            return str(metadata.get("hash") or ""), int(metadata.get("size") or 0)
+        except (ValueError, r2.R2Unavailable):
+            # O arquivo segue na lista para ser tentado posteriormente.
+            return "", 0
+
+    # Apenas metadados, sem transferir PDFs e sem compartilhar conexão SQLite.
+    # Limite de concorrência para não saturar a VPS/R2.
+    if len(remote_pending) > 1:
+        with ThreadPoolExecutor(max_workers=min(6, len(remote_pending))) as pool:
+            for item, (signature, size) in zip(remote_pending, pool.map(read_metadata, remote_pending)):
+                item["sha256"], item["size"] = signature, size
+    elif remote_pending:
+        item = remote_pending[0]
+        item["sha256"], item["size"] = read_metadata(item)
     return {
         "items": items,
         "available": len(items),
