@@ -689,6 +689,56 @@ def confirm_batch_send(data):
         return {"count": len(ids), "sent": True}
 
 
+def staff_payment_send(data):
+    """Atomic, idempotent application of confirmed staff payment amounts."""
+    from decimal import Decimal, InvalidOperation
+    operation = str(data.get("operation") or "")
+    if not re.fullmatch(r"[a-f0-9]{32}", operation):
+        raise ValueError("Identificador de pagamento inválido.")
+    rows = data.get("accounts")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 200:
+        raise ValueError("Selecione as contas do pagamento.")
+    def cents(raw):
+        try:
+            value = Decimal(str(raw))
+            if not value.is_finite() or value <= 0 or value != value.quantize(Decimal("0.01")):
+                raise ValueError()
+            return value
+        except (ValueError, InvalidOperation):
+            raise ValueError("Valor do pagamento inválido.") from None
+    prepared = []
+    for row in rows:
+        aid = int(row["id"])
+        before, after = cents(row["before"]), cents(row["after"])
+        if aid <= 0 or after > before:
+            raise ValueError("Desconto inválido.")
+        prepared.append((aid, before, after))
+    if len({r[0] for r in prepared}) != len(prepared):
+        raise ValueError("Conta repetida na seleção.")
+    signature = json.dumps([[a,str(b),str(c)] for a,b,c in prepared], separators=(",",":"))
+    with LOCK, connection(write=True) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""CREATE TABLE IF NOT EXISTS staff_payment_operations(
+            operation TEXT PRIMARY KEY, signature TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        existing = conn.execute("SELECT signature FROM staff_payment_operations WHERE operation=?", (operation,)).fetchone()
+        if existing:
+            if existing[0] != signature:
+                raise ValueError("Operação já utilizada com outros valores.")
+            return {"sent": True, "operation": operation, "count": len(prepared)}
+        for aid,before,after in prepared:
+            row = account(conn, aid)
+            if cents(row["valor"]) != before or str(row.get("enviado_pagamento_em") or "").strip():
+                raise ValueError("Conta alterada ou já enviada. Atualize antes de gerar.")
+            if conn.execute("SELECT 1 FROM pagamentos WHERE conta_id=? AND TRIM(COALESCE(data_pagamento,''))<>''", (aid,)).fetchone():
+                raise ValueError("Conta já paga. Atualize antes de gerar.")
+        for aid,before,after in prepared:
+            conn.execute("UPDATE contas SET valor=?,enviado_pagamento_em=?,atualizado_em=? WHERE id=?",
+                         (float(after),stamp(),stamp(),aid))
+        conn.execute("INSERT INTO staff_payment_operations(operation,signature) VALUES(?,?)", (operation,signature))
+    return {"sent": True, "operation": operation, "count": len(prepared)}
+
+
 def batch_pay(data):
     ids = _batch_ids(data)
     date_paid = str(data.get("data_pagamento") or "")
@@ -1503,6 +1553,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if self.command == "POST" and route == "/api/batch/confirm-send":
                     self._json({"ok": True, **confirm_batch_send(self._body())})
+                    return
+                if self.command == "POST" and route == "/api/staff/payment-send":
+                    self._json({"ok": True, **staff_payment_send(self._body())})
                     return
                 if self.command == "POST" and route == "/api/batch/pay":
                     self._json({"ok": True, **batch_pay(self._body())})
