@@ -522,6 +522,35 @@ class PortableDataTests(unittest.TestCase):
             "RECEBEDOR: RECEITA FEDERAL\n\nVALOR: R$ 270,35",
         )
 
+    def test_staff_send_before_history_update_recovers_actual_send(self):
+        from datetime import datetime, timezone
+        old=(datetime.now()-timedelta(days=12)).isoformat(timespec="seconds")
+        recent=datetime.now(timezone.utc).replace(microsecond=0)
+        with s.connection(write=True) as conn:
+            conn.execute("UPDATE contas SET enviado_pagamento_em=? WHERE id=1",(old,))
+            conn.execute("""CREATE TABLE staff_payment_operations(
+                operation TEXT PRIMARY KEY, signature TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            conn.execute("INSERT INTO staff_payment_operations VALUES(?,?,?)",
+                ("a"*32,json.dumps([[1,"123.45","123.45",True]]),recent.strftime("%Y-%m-%d %H:%M:%S")))
+            conn.execute("INSERT INTO staff_payment_operations VALUES(?,?,?)",
+                ("b"*32,json.dumps(["legacy-release",1,1,"123.45","133.45",False]),
+                 (recent+timedelta(seconds=10)).strftime("%Y-%m-%d %H:%M:%S")))
+        row=s.list_accounts()["accounts"][0]
+        self.assertEqual(row["last_sent_at"],recent.isoformat())
+        self.assertLess(row["send_age_seconds"],60)
+        self.assertEqual(row["enviado_pagamento_em"],old)
+        with s.connection(write=True) as conn:
+            s.ensure_send_history(conn)
+            conn.execute("INSERT INTO account_send_history(account_id,sent_at,origin) VALUES(1,?,'staff')",
+                (recent.astimezone().replace(tzinfo=None).isoformat(),))
+        with s.connection() as conn:
+            events=s.send_history(conn,1)["events"]
+            self.assertEqual([e["origin"] for e in events],["staff","legacy"])
+            self.assertEqual(events[0]["sent_at"],recent.isoformat())
+        s.register_payment(1,{"data_pagamento":date.today().isoformat()})
+        self.assertIsNone(s.list_accounts()["accounts"][0]["send_age_seconds"])
+
     def test_send_history_tracks_resend_batch_and_paid_state(self):
         old="2026-11-20T09:00:00"
         with s.connection(write=True) as conn:
