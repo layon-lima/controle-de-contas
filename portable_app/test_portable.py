@@ -98,8 +98,15 @@ class PortableDataTests(unittest.TestCase):
         with s.connection() as conn:
             self.assertEqual(s.account(conn,first)["valor"],2000)
             self.assertFalse(s.account(conn,first)["enviado_pagamento_em"])
+        with s.connection(write=True) as conn:
+            conn.execute("UPDATE contas SET enviado_pagamento_em=? WHERE id=?", ("2026-11-29T10:00:00",first))
+        with self.assertRaises(ValueError):
+            s.staff_payment_send(plan)
+        plan["accounts"][0]["already_sent"]=True
         self.assertTrue(s.staff_payment_send(plan)["sent"])
         self.assertTrue(s.staff_payment_send(plan)["sent"])
+        with s.connection() as conn:
+            self.assertEqual(s.account(conn,first)["enviado_pagamento_em"],"2026-11-29T10:00:00")
         with s.connection() as conn:
             self.assertEqual(s.account(conn,first)["valor"],1500)
             self.assertEqual(s.account(conn,second)["valor"],400)
