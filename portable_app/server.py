@@ -453,6 +453,9 @@ def require_r2_for_pdf_upload():
 
 def create_account_from_preview(data):
     """Confirma campos corrigidos pelo usuário, grava PDF e cadastro atomicamente."""
+    started = time.monotonic()
+    def elapsed(stage):
+        print("CONTAS IMPORTACAO:", stage, round(time.monotonic()-started, 3), "s", flush=True)
     ticket = str(data.get("ticket") or "")
     source, source_name, predicted = pdf_workflows.take_preview(ticket)
     fields = normalize(data)
@@ -463,6 +466,7 @@ def create_account_from_preview(data):
         fields["observacoes"] = _nome_pdf_organizado(source_name, "BOLETO")
     # Arquivo original + banco são confirmados como uma unidade.
     with LOCK:
+        elapsed('lock adquirido')
         temp = None
         target = None
         created = False
@@ -475,6 +479,7 @@ def create_account_from_preview(data):
                     remote_metadata=r2_bridge.metadata if r2_bridge.enabled() else None,
                     remote_read=r2_bridge.read_pdf if r2_bridge.enabled() else None,
                 )
+                elapsed('duplicidades verificadas')
                 target, organized = _pdf_destination(fields, source_name, None)
                 temp = target.with_name("." + target.stem + "_" + secrets.token_hex(6) + ".part")
                 shutil.copyfile(source, temp)
@@ -497,6 +502,7 @@ def create_account_from_preview(data):
                 if r2_bridge.enabled():
                     r2_bridge.write_pdf(account_id, source.read_bytes())
                     remote_written = True
+                elapsed('PDF e R2 gravados')
         except Exception:
             if remote_written and account_id is not None:
                 try:
@@ -511,6 +517,7 @@ def create_account_from_preview(data):
             if created and target is not None:
                 target.unlink(missing_ok=True)
             raise
+    elapsed('banco confirmado')
     pdf_workflows.consume_preview(ticket)
     # A mesma aprendizagem V2 do desktop, após os dados serem confirmados.
     # Um problema de aprendizado NUNCA perde ou duplica o boleto recém-gravado.
@@ -523,6 +530,7 @@ def create_account_from_preview(data):
             warning = "Conta salva, mas não foi possível guardar o exemplo de aprendizado. " + str(exc)
     else:
         learning, warning = _learn_reviewed_pdf(target, fields, predicted)
+    elapsed("resposta pronta")
     return {"id": account_id, "name": target.name,
             "folder": str(target.parent), "organized": organized,
             "learning": learning, "warning": warning}
