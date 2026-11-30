@@ -206,15 +206,17 @@ class PortableDataTests(unittest.TestCase):
         payload = json.dumps({"ids": [1], "label": "Em aberto | Teste"}).encode()
         headers = {"Content-Type": "application/json", "X-Local-Token": s.TOKEN}
         before = s.list_accounts()["accounts"][0].copy()
-        with urlopen(Request(endpoint, data=payload, method="POST",
-                             headers=headers), timeout=15) as response:
-            self.assertEqual(response.status, 200)
-            self.assertIn("spreadsheetml.sheet", response.headers["Content-Type"])
-            raw = response.read()
+        with patch.object(s.r2_bridge,"existing_ids",side_effect=AssertionError("Exportação não deve consultar R2")):
+            with urlopen(Request(endpoint, data=payload, method="POST",
+                                 headers=headers), timeout=15) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("spreadsheetml.sheet", response.headers["Content-Type"])
+                self.assertIn(".xlsx", response.headers["Content-Disposition"])
+                raw = response.read()
         with ZipFile(BytesIO(raw)) as archive:
             sheet = archive.read("xl/worksheets/sheet1.xml")
             self.assertIn(b"PROVA SEM PDF", sheet)
-            self.assertIn(b'autoFilter ref="A4:G5"', sheet)
+            self.assertIn(b'autoFilter ref="A1:F2"', sheet)
             self.assertIn(b"123.45", sheet)
         self.assertEqual(s.list_accounts()["accounts"][0], before)
         with self.assertRaises(HTTPError) as unauthorized:
