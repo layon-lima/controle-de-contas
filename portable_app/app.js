@@ -4,6 +4,48 @@ const $=id=>document.getElementById(id);
 let token=window.__CONTAS_TOKEN__;
 let accounts=[], selected=null, activeTab='open', dialogSave=null;
 let payrollEmployees=[], moduleActive='contas';
+// Controles exclusivos são apenas recortes da mesma base de contas.
+// Comparação pelo nome completo normalizado, nunca por trecho ou observação.
+const ACCOUNT_SCOPES=[
+  {id:'gestao01',label:'01 Gestão de Ativos',supplier:'01 GESTAO E RECUPERACAO DE ATIVOS LTDA'}
+];
+let accountScope='main';
+function supplierKey(value){
+  return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase()
+    .replace(/[^A-Z0-9]+/g,' ').trim();
+}
+function accountScopeFor(a){
+  if(a.holerite)return 'main';
+  const key=supplierKey(a.fornecedor);
+  return ACCOUNT_SCOPES.find(scope=>supplierKey(scope.supplier)===key)?.id||'main';
+}
+function scopedAccounts(){
+  return accounts.filter(a=>accountScopeFor(a)===accountScope);
+}
+function accountScopeLabel(){
+  return ACCOUNT_SCOPES.find(scope=>scope.id===accountScope)?.label||'Principal';
+}
+function setAccountScope(scope){
+  if(scope!=='main'&&!ACCOUNT_SCOPES.some(s=>s.id===scope))return;
+  accountScope=scope;selected=null;
+  $('search').value='';activeTab='open';$('status').value='all';
+  closeMenu();render();
+}
+function renderAccountScopes(){
+  const nav=$('accountScopeTabs');if(!nav)return;
+  if(!nav.children.length){
+    for(const scope of [{id:'main',label:'Principal'},...ACCOUNT_SCOPES]){
+      const button=document.createElement('button');
+      button.type='button';button.dataset.scope=scope.id;button.setAttribute('role','tab');
+      button.textContent=scope.label;
+      button.title=scope.supplier||'Contas sem controle exclusivo';
+      button.addEventListener('click',()=>setAccountScope(scope.id));
+      nav.appendChild(button);
+    }
+  }
+  for(const b of nav.children)b.setAttribute('aria-selected',String(b.dataset.scope===accountScope));
+}
+
 let activePreviewTicket=null;
 
 
@@ -718,7 +760,7 @@ function renderPayroll(){
 function filteredAccountsForView(){
   const requested=$('status').value;
   const query=$('search').value.trim().toLocaleLowerCase('pt-BR');
-  return accounts.filter(a=>{
+  return scopedAccounts().filter(a=>{
     if(activeTab==='paid'&&a.status!=='Paga')return false;
     if(activeTab==='open'&&a.status==='Paga')return false;
     if(requested!=='all'&&a.status!==requested)return false;
@@ -730,8 +772,10 @@ function filteredAccountsForView(){
   });
 }
 function render(){
+  renderAccountScopes();
+  const scopeAccounts=scopedAccounts();
   const totals={'Vencida':[0,0],'Próxima':[0,0],'Em dia':[0,0],'Paga':[0,0]};
-  for(const a of accounts){
+  for(const a of scopeAccounts){
     if(a.status==='Paga'){
       // O card Pagas representa TODO o histórico, não apenas o mês atual.
       totals.Paga[0]++;
@@ -743,14 +787,15 @@ function render(){
   }
   $('paidCard').setAttribute('aria-pressed',String(activeTab==='paid'));
   $('backToOpen').hidden=activeTab!=='paid';
-  $('listTitle').textContent=activeTab==='paid'?'Contas pagas':'Visão geral';
+  const title=activeTab==='paid'?'Contas pagas':'Visão geral';
+  $('listTitle').textContent=accountScope==='main'?title:accountScopeLabel()+' · '+title;
   const visible=filteredAccountsForView();
   $('count').textContent=visible.length+' registros';
   const body=$('rows');body.replaceChildren();
   if(!visible.length){
     const tr=document.createElement('tr'),td=document.createElement('td');
     td.colSpan=7;td.style.cssText='text-align:center;padding:48px;color:#8494a9';
-    td.textContent=accounts.length?'Nenhuma conta encontrada com estes filtros.':'Nenhuma conta cadastrada.';
+    td.textContent=scopeAccounts.length?'Nenhuma conta encontrada com estes filtros.':'Nenhuma conta cadastrada nesta aba.';
     tr.appendChild(td);body.appendChild(tr);return;
   }
   for(const a of visible){
@@ -867,6 +912,7 @@ async function exportExcel(){
   button.textContent='Gerando Excel...';
   try{
     const description=[
+      accountScopeLabel(),
       activeTab==='paid'?'Contas pagas':'Contas em aberto',
       $('status').value!=='all'?'Status: '+$('status').value:null,
       $('search').value.trim()?'Pesquisa: '+$('search').value.trim():null
@@ -895,7 +941,7 @@ async function exportExcel(){
     const url=URL.createObjectURL(blob);
     const anchor=document.createElement('a');
     anchor.href=url;
-    anchor.download='CONTAS_'+(activeTab==='paid'?'PAGAS':'EM_ABERTO')+'_'+localToday()+'.xlsx';
+    anchor.download='CONTAS_'+(accountScope==='main'?'':accountScope.toUpperCase()+'_')+(activeTab==='paid'?'PAGAS':'EM_ABERTO')+'_'+localToday()+'.xlsx';
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
@@ -966,7 +1012,8 @@ function accountModal(a,preview=null,rerun=null,opts={}){
     const readable=predictedValue!==null&&predictedValue!==undefined&&String(predictedValue).trim()!=='';
     const fallbackValue=a?(a[key]??''):
       key==='vencimento'?localToday():
-      key==='fornecedor'&&asPayroll?suggestedEmployee:'';
+      key==='fornecedor'&&asPayroll?suggestedEmployee:
+      key==='fornecedor'&&!analysis?(ACCOUNT_SCOPES.find(scope=>scope.id===accountScope)?.supplier||''):'';
     // Cadastro inicial: Observacoes inicia pelo nome do PDF original,
     // independentemente das sugestoes OCR. Em releitura de conta ja existente,
     // preservar as Observacoes cadastradas (sem mudar o nome do documento).
