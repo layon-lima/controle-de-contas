@@ -415,7 +415,12 @@ def detect_from_document(filename="", path: Path | None = None, fields=None, *, 
             candidates = list(SIMPLE_NAME.finditer(lines))
             if len(candidates) == 1:
                 suggestion = valid_employee_name(candidates[0].group(1))
-    if detected and not suggestion:
+    # Não resolver nomes explicitamente conflitantes por um cadastro conhecido.
+    explicit_names = {simplify(name) for pattern in
+                      (EMPLOYEE_NAME, EMPLOYEE_NAME_NEXT_LINE, SIMPLE_NAME)
+                      for match in pattern.finditer(lines)
+                      if (name := valid_employee_name(match.group(1)))}
+    if detected and not suggestion and not explicit_names:
         registered = registered_employee_in_text(content, employees)
         if registered:
             suggestion = registered["nome"]
