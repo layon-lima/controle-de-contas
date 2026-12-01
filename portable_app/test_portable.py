@@ -1355,20 +1355,40 @@ class PortableDataTests(unittest.TestCase):
         original=self._real_pdf("BOLETO ORIGINAL")
         s.upload_pdf(first,original,"boleto.pdf")
         before=s.pdf_path(first).read_bytes()
-        real_merge=s.pdf_workflows.merge_receipt
-        calls=[]
-        def fail_second(*args,**kwargs):
-            calls.append(1)
-            if len(calls)==2:raise RuntimeError("Falha simulada")
-            return real_merge(*args,**kwargs)
-        with patch.object(s.pdf_workflows,"merge_receipt",side_effect=fail_second):
+        from portable_app import compound_pdf
+        other=self._real_pdf("SEGUNDO BOLETO")
+        s.upload_pdf(second,other,"segundo.pdf")
+        other_before=s.pdf_path(second).read_bytes()
+        # Reconstitui também o formato antigo: dois PDFs com o mesmo comprovante ao final.
+        import tempfile
+        import fitz
+        with tempfile.TemporaryDirectory() as folder:
+            x=Path(folder)/"a.pdf"
+            y=Path(folder)/"b.pdf"
+            s.pdf_workflows.merge_receipt(s.pdf_path(first),receipt,x)
+            s.pdf_workflows.merge_receipt(s.pdf_path(second),receipt,y)
+            recovered,pages=compound_pdf.recover_legacy([x.read_bytes(),y.read_bytes()],30000,"2026-12-01",None)
+            self.assertEqual(pages,3)
+            with fitz.open(stream=recovered,filetype="pdf") as doc:
+                self.assertIn("BOLETO ORIGINAL",doc[0].get_text())
+                self.assertIn("SEGUNDO BOLETO",doc[1].get_text())
+                self.assertIn("300,00",doc[2].get_text())
+        with patch.object(compound_pdf,"merge_compound",side_effect=RuntimeError("Falha simulada")):
             with self.assertRaises(RuntimeError):
                 s.register_compound_receipt([first,second],"2026-12-01",receipt)
         self.assertEqual(s.pdf_path(first).read_bytes(),before)
+        self.assertEqual(s.pdf_path(second).read_bytes(),other_before)
         with s.connection() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM pagamentos").fetchone()[0],0)
         result=s.register_compound_receipt([first,second],"2026-12-01",receipt)
         self.assertEqual(result["paid"],[first,second])
+        final=s.pdf_path(first).read_bytes()
+        self.assertEqual(final,s.pdf_path(second).read_bytes())
+        with fitz.open(stream=final,filetype="pdf") as doc:
+            self.assertEqual(len(doc),3)
+            self.assertIn("BOLETO ORIGINAL",doc[0].get_text())
+            self.assertIn("SEGUNDO BOLETO",doc[1].get_text())
+            self.assertIn("300,00",doc[2].get_text())
         with s.connection() as conn:
             rows=conn.execute("SELECT conta_id,valor_pago,pdf_comprovante,detalhes_conferencia FROM pagamentos ORDER BY conta_id").fetchall()
             self.assertEqual([r["conta_id"] for r in rows],[first,second])
