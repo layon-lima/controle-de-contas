@@ -1152,9 +1152,17 @@ def eligible_receipt_accounts(data: bytes) -> dict:
             "AS is_paid FROM contas c"
         )]
         payroll=holerites.linked_accounts(conn)
+        employees=holerites.get_employees(conn)
+        by_employee={int(e['id']):e for e in employees}
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_manual_accounts'").fetchone():
+            for m in conn.execute('SELECT account_id,employee_id FROM staff_manual_accounts'):
+                e=by_employee.get(int(m['employee_id']))
+                if e:
+                    payroll.setdefault(int(m['account_id']),{'funcionario_id':e['id'],'funcionario_nome':e['nome'],'pix_padrao':e['chave_pix']})
         for row in rows:
             link=payroll.get(int(row["id"]))
             if link:
+                row["funcionario_id"]=link.get("funcionario_id")
                 row["pix_padrao"]=link.get("pix_padrao")
                 row["funcionario_nome"]=link.get("funcionario_nome")
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(pagamentos)")}
@@ -1162,7 +1170,7 @@ def eligible_receipt_accounts(data: bytes) -> dict:
             "SELECT detalhes_conferencia FROM pagamentos "
             "WHERE detalhes_conferencia IS NOT NULL"
         )] if "detalhes_conferencia" in columns else [])
-    return receipt_matching.eligible_receipt_accounts(data, rows, prior)
+    return receipt_matching.eligible_receipt_accounts(data, rows, prior, employees)
 
 
 def register_payment_with_receipt(account_id: int, paid_on: str, data: bytes, *, manual_confirmed: bool = False, auto_verified: bool = False, eligible_confirmed: bool = False, image_origin: bool = False):
@@ -1346,6 +1354,111 @@ def register_payment_with_receipt(account_id: int, paid_on: str, data: bytes, *,
             # preservar o arquivo para recuperação manual.
             if backup:
                 backup.unlink(missing_ok=True)
+
+
+def register_compound_receipt(ids, paid_on, data):
+    """One confirmed transfer allocated across multiple payables, one DB commit."""
+    pdf_workflows.check_pdf(data)
+    require_r2_for_pdf_upload()
+    if not isinstance(ids,list) or not 2<=len(ids)<=20 or any(type(i) is not int or i<=0 for i in ids) or len(set(ids))!=len(ids):
+        raise ValueError("Selecione de 2 a 20 contas distintas.")
+    date.fromisoformat(paid_on)
+    with LOCK:
+        report=eligible_receipt_accounts(data)
+        if report["status"]!="compound" or not set(ids).issubset(set(report["candidate_ids"])):
+            raise ValueError("Pagamento composto não elegível. Confira novamente; nenhuma baixa realizada.")
+        if sum(report["candidate_amounts"][str(i)] for i in ids)!=report["target_cents"]:
+            raise ValueError("A soma das contas deve coincidir exatamente com o comprovante.")
+        if report.get("payment_date") and report["payment_date"]!=paid_on:
+            raise ValueError("A data informada difere do comprovante.")
+        digest=hashlib.sha256(data).hexdigest()
+        e2es=sorted(receipt_matching._labels(receipt_matching.receipt_text(data))["e2e"])
+        marker="SHA256:"+digest+(" E2E:"+e2es[0] if e2es else "")
+        group=secrets.token_hex(12)
+        records=[]
+        remote=r2_bridge.enabled()
+        remote_ids=r2_bridge.existing_ids() if remote else set()
+        try:
+            with connection(write=True) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                table={r["name"]:r for r in conn.execute("PRAGMA table_info(pagamentos)")}
+                if "detalhes_conferencia" not in table:
+                    raise ValueError("Banco sem histórico de conferência; atualização necessária.")
+                if any(("SHA256:"+digest in str(r[0] or "") or any("E2E:"+e in str(r[0] or "") for e in e2es))
+                       for r in conn.execute("SELECT detalhes_conferencia FROM pagamentos")):
+                    raise ValueError("Comprovante já utilizado.")
+                paths=set()
+                for aid in ids:
+                    info=account(conn,aid)
+                    if receipt_matching.money_cents(info["valor"])!=report["candidate_amounts"][str(aid)] or conn.execute(
+                        "SELECT 1 FROM pagamentos WHERE conta_id=? AND TRIM(COALESCE(data_pagamento,''))<>''",(aid,)).fetchone():
+                        raise ValueError("Conta alterada ou já paga. Atualize a conferência.")
+                    raw=str(info.get("pdf_conta") or "").strip()
+                    existing=Path(raw) if raw else None
+                    if existing and not existing.is_file():
+                        raise FileNotFoundError("PDF original indisponível. Nenhuma baixa realizada.")
+                    target=existing or _pdf_destination(info,"COMPROVANTE.pdf",aid)[0]
+                    if target.resolve() in paths:
+                        raise ValueError("Contas compartilham o mesmo caminho de PDF. Confira os documentos.")
+                    paths.add(target.resolve())
+                    temporary=target.with_name("."+target.stem+"_"+group+".part.pdf")
+                    backup=target.with_name("."+target.stem+"_"+group+".restore.pdf") if existing else None
+                    rec={"id":aid,"info":info,"target":target,"temp":temporary,"backup":backup,"existing":existing,
+                         "replaced":False,"remote_attempt":False,"remote_before":None}
+                    records.append(rec)
+                    rec["pages"]=pdf_workflows.merge_receipt(existing,data,temporary)
+                    if backup:
+                        shutil.copy2(target,backup)
+                    if remote and aid in remote_ids:
+                        rec["remote_before"]=r2_bridge.read_pdf(aid)
+                # All originals prepared before any replacement. No partial DB payments.
+                for rec in records:
+                    aid=rec["id"]; info=rec["info"]; target=rec["target"]
+                    os.replace(rec["temp"],target);rec["replaced"]=True
+                    if remote:
+                        rec["remote_attempt"]=True
+                        r2_bridge.write_pdf(aid,target.read_bytes(),rec["pages"])
+                    values={"conta_id":aid,"valor_pago":float(info["valor"]),"data_pagamento":paid_on,
+                            "beneficiario":str(info.get("fornecedor") or ""),"documento_beneficiario":str(info.get("documento") or ""),
+                            "pdf_comprovante":str(target),"resultado_conferencia":"Confirmado pelo usuário",
+                            "detalhes_conferencia":"Pagamento composto confirmado. GRUPO:"+group+" "+marker,
+                            "criado_em":stamp(),"atualizado_em":stamp()}
+                    missing=[r["name"] for r in table.values() if r["notnull"] and r["dflt_value"] is None and not r["pk"] and r["name"] not in values]
+                    if missing:
+                        raise RuntimeError("Colunas necessárias desconhecidas: "+", ".join(missing))
+                    cols=[k for k in values if k in table]
+                    conn.execute("INSERT INTO pagamentos ("+",".join(cols)+") VALUES ("+",".join("?" for k in cols)+")",[values[k] for k in cols])
+                    if not rec["existing"]:
+                        conn.execute("UPDATE contas SET pdf_conta=?,atualizado_em=? WHERE id=?",(str(target),stamp(),aid))
+            return {"paid":ids,"count":len(ids),"group":group}
+        except Exception as exc:
+            failures=[]
+            for rec in reversed(records):
+                if rec["remote_attempt"]:
+                    try:
+                        if rec["remote_before"] is None:
+                            r2_bridge.delete_pdf(rec["id"])
+                        else:
+                            r2_bridge.write_pdf(rec["id"],rec["remote_before"])
+                    except Exception:
+                        failures.append("R2 conta "+str(rec["id"]))
+                if rec["replaced"]:
+                    try:
+                        if rec["backup"]:
+                            os.replace(rec["backup"],rec["target"])
+                        else:
+                            rec["target"].unlink(missing_ok=True)
+                    except OSError:
+                        failures.append("PDF conta "+str(rec["id"])+"; backup "+str(rec["backup"]))
+                        rec["backup"]=None
+            if failures:
+                raise RuntimeError("Nenhuma baixa confirmada; recuperação de arquivos necessária: "+"; ".join(failures)) from exc
+            raise
+        finally:
+            for rec in records:
+                rec["temp"].unlink(missing_ok=True)
+                if rec["backup"]:
+                    rec["backup"].unlink(missing_ok=True)
 
 
 def pdf_path(account_id, receipt=False):
@@ -1856,6 +1969,16 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if self.command == "POST" and route == "/api/batch/suggest":
                     self._json({"ok": True, **batch_suggest(self._body())})
+                    return
+                if self.command == "POST" and route == "/api/batch/pay-with-receipt":
+                    size=int(self.headers.get("Content-Length") or 0)
+                    if size<5 or size>pdf_workflows.MAX_PDF:
+                        raise ApiError(413,"Comprovante deve ter até 30 MB.")
+                    try:
+                        ids=json.loads(self.headers.get("X-Receipt-Account-Ids") or "[]")
+                    except ValueError as exc:
+                        raise ApiError(400,"Seleção inválida.") from exc
+                    self._json({"ok":True,**register_compound_receipt(ids,self.headers.get("X-Paid-Date") or "",self.rfile.read(size))})
                     return
                 if self.command == "POST" and route == "/api/receipts/eligible":
                     try:
