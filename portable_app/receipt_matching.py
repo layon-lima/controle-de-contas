@@ -595,13 +595,99 @@ def _eligible_standard(text, accounts, past_proofs, digest):
             "Nenhuma conta corresponde aos dados disponíveis."}
 
 
-def eligible_receipt_accounts(receipt: bytes, accounts: list[dict], past_proofs: list[str]) -> dict:
+def money_cents(value):
+    from decimal import Decimal, InvalidOperation
+    try:
+        d=Decimal(str(value))
+        if d.is_finite() and d>0 and d==d.quantize(Decimal("0.01")):
+            return int(d*100)
+    except (InvalidOperation,ValueError,TypeError,OverflowError):
+        pass
+    return None
+
+
+def staff_combinations(text, accounts, employees, report):
+    """Only a registered, uniquely identified employee; exact cents, bounded search."""
+    if report["status"]!="unverified" or not employees:
+        return report
+    facts=_receipt_facts(text)
+    target=money_cents(facts["receipt_value"])
+    markers=_labels(text)
+    if not target or any(markers[k] for k in ("boleto","pix","nosso_numero","txid")):
+        return report
+    name=facts["recipient"]
+    key=_pix_key(facts["recipient_pix"])
+    doc=facts["recipient_document"]
+    strong=[p for p in employees if _pix_key(p.get("chave_pix")) in {k for k in (key,doc) if k}]
+    named=[p for p in employees if _name_matches(name,p.get("nome"))]
+    matches=strong or named
+    if len(matches)!=1:
+        return report
+    employee=matches[0]
+    if strong and named and all(p["id"]!=employee["id"] for p in named):
+        return report
+    eid=int(employee["id"])
+    pool=[]
+    for a in accounts:
+        if a.get("is_paid"):
+            continue
+        linked=a.get("funcionario_id")
+        # Explicit ID wins; unlinked accounts require exact unique registered name.
+        if linked is not None:
+            if int(linked)!=eid:
+                continue
+        else:
+            if _standard_name(a.get("fornecedor"))!=_standard_name(employee["nome"]):
+                continue
+            if sum(_standard_name(p.get("nome"))==_standard_name(employee["nome"]) for p in employees)!=1:
+                continue
+        cents=money_cents(a.get("valor"))
+        if cents:
+            pool.append((int(a["id"]),cents,str(a.get("vencimento") or "")))
+    if not pool:
+        return {**report,"reason":"Funcionário identificado, mas não há contas em aberto vinculadas. Confira se falta cadastrar o pagamento."}
+    if target<=max(c for _,c,_ in pool):
+        return {**report,"reason":"Funcionário identificado, mas o comprovante não supera todas as contas individuais. Confira se falta cadastrar a conta; nenhuma baixa sugerida."}
+    if sum(c for _,c,_ in pool)<target:
+        return {**report,"reason":"O total em aberto do funcionário é menor que o comprovante. Confira se falta cadastrar alguma conta."}
+    pool.sort(key=lambda a:(a[2],a[0]))
+    # Keep up to eight alternatives per sum. Never round or approximate.
+    sums={0:[()]}
+    limited=False
+    for aid,cents,_ in pool:
+        for total,groups in [(t,tuple(g)) for t,g in sums.items()]:
+            new=total+cents
+            if new>target:
+                continue
+            if new not in sums and len(sums)>=20000:
+                limited=True
+                continue
+            destination=sums.setdefault(new,[])
+            for group in groups:
+                candidate=group+(aid,)
+                if len(destination)<8 and candidate not in destination:
+                    destination.append(candidate)
+        if len(sums)>=20000:
+            limited=True
+            break
+    alternatives=[list(g) for g in sums.get(target,[]) if 2<=len(g)<=20]
+    if not alternatives and not limited:
+        return {**report,"reason":"Funcionário identificado, mas nenhuma combinação de contas em aberto soma exatamente o valor do comprovante."}
+    return {**report,"status":"compound","employee_id":eid,"employee_name":employee["nome"],
+            "candidate_ids":[a[0] for a in pool],"combinations":alternatives,
+            "candidate_amounts":{str(a):c for a,c,_ in pool},"target_cents":target,
+            "search_limited":limited,
+            "reason":"Pagamento composto de funcionário. Confira a combinação ou ajuste a seleção até o total coincidir."}
+
+
+def eligible_receipt_accounts(receipt: bytes, accounts: list[dict], past_proofs: list[str], employees=None) -> dict:
     """Search by charge identity first, then corroborated metadata; always human confirmation."""
     text=receipt_text(receipt)
     digest=hashlib.sha256(receipt).hexdigest()
     if re.search(r"COMPROVANTE\s+DE\s+PAGAMENTO\s+DARF\b",_clean_text(text)):
         return _eligible_darf(text,accounts,past_proofs,digest)
-    return _eligible_standard(text,accounts,past_proofs,digest)
+    report=_eligible_standard(text,accounts,past_proofs,digest)
+    return staff_combinations(text,accounts,employees or [],report)
 
 
 def discover_receipt(receipt: bytes, accounts: list[dict],
