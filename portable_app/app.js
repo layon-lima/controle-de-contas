@@ -1477,6 +1477,62 @@ function confirmEligibleReceipt(file, report){
       return true;
     });
 }
+function confirmCompoundReceipt(file,report){
+  const ids=new Set(report.candidate_ids.map(Number));
+  const eligible=accounts.filter(a=>ids.has(Number(a.id))&&a.status!=='Paga')
+    .sort((a,b)=>String(a.vencimento).localeCompare(String(b.vencimento))||Number(a.id)-Number(b.id));
+  if(eligible.length!==ids.size)throw new Error('As contas mudaram. Importe novamente o comprovante.');
+  const alternatives=report.combinations||[];
+  const suggested=new Set(alternatives[0]||[]);
+  const options=eligible.map(a=>'<label class="receipt-eligible-option">'+
+    '<input type="checkbox" name="compoundReceipt" value="'+Number(a.id)+'"'+(suggested.has(Number(a.id))?' checked':'')+'>'+
+    '<span class="receipt-eligible-details"><strong>'+esc(a.observacoes||a.fornecedor)+'</strong>'+
+    '<span>'+esc(money(a.valor))+' · vence '+esc(dateBR(a.vencimento))+' · Conta #'+Number(a.id)+'</span></span></label>').join('');
+  const combo=alternatives.length>1?'<label class="field">Combinações encontradas<select id="compoundAlternative">'+
+    alternatives.map((g,i)=>'<option value="'+i+'">Opção '+(i+1)+' — '+g.map(id=>'#'+Number(id)).join(' + ')+'</option>').join('')+
+    '<option value="">Seleção manual</option></select></label>':'';
+  const content='<div class="receipt-drop-status receipt-warning">Possível pagamento composto — '+esc(report.employee_name)+
+    '</div><p class="hint">Confira as contas sugeridas. Você pode alterar a seleção; o total deve coincidir exatamente com o comprovante.</p>'+
+    combo+'<div class="receipt-eligible-list">'+options+'</div>'+
+    '<div class="compound-total" id="compoundTotal" role="status"></div>'+
+    '<label class="field">Data do pagamento<input type="date" id="eligiblePaidOn" value="'+esc(report.payment_date||localToday())+'"></label>'+
+    '<p class="hint">O mesmo comprovante será anexado às contas selecionadas. Nenhuma baixa antes da confirmação.</p>';
+  function selection(){return Array.from(document.querySelectorAll('input[name="compoundReceipt"]:checked'),b=>Number(b.value));}
+  function total(ids){return ids.reduce((sum,id)=>sum+Number(report.candidate_amounts[String(id)]||0),0);}
+  function update(){
+    const picked=selection(),sum=total(picked),valid=picked.length>=2&&picked.length<=20&&sum===report.target_cents;
+    $('compoundTotal').textContent='Comprovante: '+money(report.target_cents/100)+' · Selecionado: '+money(sum/100)+' · Diferença: '+money((report.target_cents-sum)/100);
+    $('compoundTotal').classList.toggle('balanced',valid);$('save').disabled=!valid;
+  }
+  showModal('Conferir pagamento composto',file.name,content,'Confirmar contas selecionadas',async()=>{
+    const picked=selection(),paidOn=$('eligiblePaidOn').value;
+    if(picked.length<2||picked.length>20||total(picked)!==report.target_cents||!paidOn)
+      throw new Error('Confira a seleção, a soma e a data do pagamento.');
+    const response=await fetch('/api/batch/pay-with-receipt',{method:'POST',headers:{
+      'X-Local-Token':token,'Content-Type':'application/pdf','X-Paid-Date':paidOn,
+      'X-Receipt-Account-Ids':JSON.stringify(picked)},body:file});
+    const result=await response.json().catch(()=>({error:'Resposta inválida. Atualize antes de repetir.'}));
+    if(!response.ok||!result.ok)throw new Error(result.error||result.erro||'Não foi possível confirmar. Atualize antes de repetir.');
+    for(const a of eligible.filter(a=>picked.includes(Number(a.id))))
+      void enqueueImportedWindowsCopy(Number(a.id),a).catch(()=>{});
+    selected=null;
+    void reload().catch(()=>{});
+    notice(result.aviso_integracao_vales||picked.length+' contas quitadas com o mesmo comprovante.',!!result.aviso_integracao_vales);
+    return true;
+  });
+  for(const cb of document.querySelectorAll('input[name="compoundReceipt"]'))cb.addEventListener('change',()=>{
+    if($('compoundAlternative'))$('compoundAlternative').value='';
+    update();
+  });
+  $('compoundAlternative')?.addEventListener('change',()=>{
+    const value=$('compoundAlternative').value;
+    if(value==='')return;
+    const group=new Set(alternatives[Number(value)]||[]);
+    for(const cb of document.querySelectorAll('input[name="compoundReceipt"]'))cb.checked=group.has(Number(cb.value));
+    update();
+  });
+  update();
+}
 async function importDroppedReceipt(file){
   if(!file)return;
   if($('backdrop').classList.contains('show')){
@@ -1492,7 +1548,10 @@ async function importDroppedReceipt(file){
     notice('O comprovante PDF deve ter até 30 MB.',true);return;
   }
   receiptImportBusy=true;
-  notice('Procurando contas elegíveis...',false,7000);
+  // Aviso de progresso independente: removido antes de qualquer diagnóstico.
+  const progress=document.createElement('div');
+  progress.className='receipt-search-progress';progress.setAttribute('role','status');
+  progress.textContent='Procurando contas elegíveis...';document.body.append(progress);
   try{
     const response=await fetch('/api/receipts/eligible',{
       method:'POST',headers:{'X-Local-Token':token,'Content-Type':'application/pdf'},
@@ -1501,13 +1560,17 @@ async function importDroppedReceipt(file){
     const report=await response.json().catch(()=>({error:'Resposta inválida da conferência.'}));
     if(!response.ok||!report.ok)
       throw new Error(report.error||report.erro||'Não foi possível ler o comprovante.');
-    if(report.status!=='eligible'||!report.candidate_ids?.length)
-      throw new Error('Nenhuma conta elegível: '+(report.reason||'não foi possível conferir os dados.'));
+    progress.remove();
+    if(!['eligible','compound'].includes(report.status)||!report.candidate_ids?.length)
+      throw new Error(report.reason||'Não foi possível conferir os dados.');
     await reload();
-    confirmEligibleReceipt(file,report);
+    if(report.status==='compound')confirmCompoundReceipt(file,report);
+    else confirmEligibleReceipt(file,report);
   }catch(error){
+    progress.remove();
     notice(error.message||String(error),true,10500);
   }finally{
+    progress.remove();
     receiptImportBusy=false;
   }
 }
