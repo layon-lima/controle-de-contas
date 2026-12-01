@@ -1146,11 +1146,17 @@ def eligible_receipt_accounts(data: bytes) -> dict:
     pdf_workflows.check_pdf(data)
     with connection() as conn:
         rows = [dict(row) for row in conn.execute(
-            "SELECT c.id,c.fornecedor,c.valor,c.vencimento,c.codigo_pagamento,c.pdf_conta,"
+            "SELECT c.id,c.fornecedor,c.documento,c.valor,c.vencimento,c.codigo_pagamento,c.pdf_conta,"
             "EXISTS(SELECT 1 FROM pagamentos p WHERE p.conta_id=c.id "
             "AND p.data_pagamento IS NOT NULL AND TRIM(p.data_pagamento)<>'') "
             "AS is_paid FROM contas c"
         )]
+        payroll=holerites.linked_accounts(conn)
+        for row in rows:
+            link=payroll.get(int(row["id"]))
+            if link:
+                row["pix_padrao"]=link.get("pix_padrao")
+                row["funcionario_nome"]=link.get("funcionario_nome")
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(pagamentos)")}
         prior = ([str(r[0] or "") for r in conn.execute(
             "SELECT detalhes_conferencia FROM pagamentos "
