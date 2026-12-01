@@ -263,6 +263,10 @@ body #rows button.send-indicator[hidden],body #menu button[data-action="send-his
 .send-history-icon{color:#52677d;flex:none;width:22px;height:22px}
 .send-history-icon svg{display:block;width:100%;height:100%}
 .send-history-latest{margin-left:auto;font-size:11px;color:#687586}
+
+.receipt-search-progress{position:fixed;z-index:2147483000;top:14px;right:20px;max-width:calc(100vw - 40px);padding:14px 20px;background:#fff;border:1px solid #dce2e9;border-left:3px solid #64748b;border-radius:8px;box-shadow:0 4px 20px #0002;color:#344054;font-size:13px}
+.compound-total{padding:13px;margin:10px 0;border-radius:7px;background:#fff1f2;color:#b91c1c;font-weight:650}
+.compound-total.balanced{background:#eef7f0;color:#166534}
 </style>
 </head>
 <body>
@@ -337,5 +341,5 @@ body #rows button.send-indicator[hidden],body #menu button[data-action="send-his
 <div id="dropZone" class="drop-zone" aria-hidden="true"><div class="drop-zone-content"><img src="/icons/upload.svg" alt=""><strong>Solte um boleto ou comprovante PDF</strong><span>Boletos entram no cadastro; comprovantes mostram as contas elegíveis para sua escolha.</span></div></div>
 <div id="toast" class="toast" role="status"></div>
 <!--LOCAL_AUTH-->
-<script src="/app.js?v=20261201-contas4-comprovantes-09"></script>
+<script src="/app.js?v=20261201-contas4-composto-10"></script>
 </body></html>
