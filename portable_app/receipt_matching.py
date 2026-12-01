@@ -149,8 +149,8 @@ def _receipt_facts(text: str) -> dict:
     def in_block(expression):
         match = re.search(expression, recipient_block, re.MULTILINE)
         return match.group(1).strip() if match else ""
-    recipient = (in_block(r"^\s*(?:NOME(?: COMPLETO)?|RAZAO SOCIAL)\s*:?\s*([^\n]+)")
-                 or first(r"^\s*(?:NOME (?:DO|DA) (?:BENEFICIARIO|RECEBEDOR|FAVORECIDO|DESTINATARIO)|BENEFICIARIO FINAL|BENEFICIARIO|FAVORECIDO|RECEBEDOR|DESTINATARIO)\s*:?\s*([^\n]+)"))
+    recipient = (in_block(r"^\s*(?:NOME(?: COMPLETO|\s*/\s*RAZAO SOCIAL)?|RAZAO SOCIAL)\s*:?\s*([^\n]+)")
+                 or first(r"^\s*(?:NOME (?:DO|DA) (?:BENEFICIARIO(?: FINAL)?|RECEBEDOR|FAVORECIDO|DESTINATARIO)|BENEFICIARIO FINAL|BENEFICIARIO|FAVORECIDO|RECEBEDOR|DESTINATARIO)\s*:?\s*([^\n]+)"))
     if recipient and re.match(r"^(?:CPF|CNPJ|DADOS|BANCO|INSTITUICAO|AGENCIA|CONTA|NOME)\b\s*:", recipient):
         recipient = ""
     document_pattern = r"((?:\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2})|(?:\d{3}\.?\d{3}\.?\d{3}-?\d{2}))(?!\d)"
@@ -556,9 +556,10 @@ def _eligible_standard(text, accounts, past_proofs, digest):
         pix_ok=bool(key and key in account_keys)
         if not strong and amount_ok and any(markers[k] for k in ("nosso_numero","txid","identifier","boleto")):
             # Only inspect PDFs of plausible candidates; avoid scanning whole storage.
-            if name_ok or doc_ok or pix_ok or (due and date_ok):
-                codes=_account_codes(account,include_pdf=True)
-                strong=charge_match(codes)
+            # Mesmo sem nome ou vencimento no comprovante, o valor exato
+            # delimita os PDFs locais que podem conter o identificador.
+            codes=_account_codes(account,include_pdf=True)
+            strong=charge_match(codes)
         if strong:
             exact.append((account,amount_ok,date_ok))
             continue
