@@ -1340,6 +1340,43 @@ class PortableDataTests(unittest.TestCase):
             "Identificador: 07012626564439319046470798"
         )
 
+    def test_compound_receipt_atomic_and_duplicate_block(self):
+        with s.connection(write=True) as conn:
+            s.holerites.bootstrap(conn)
+            s.holerites.save_employee(conn,{"nome":"PESSOA TESTE","chave_pix":"teste@example.com"})
+        first=s.create_account({"fornecedor":"PESSOA TESTE","valor":200,"vencimento":"2026-11-18"})
+        second=s.create_account({"fornecedor":"PESSOA TESTE","valor":100,"vencimento":"2026-11-30"})
+        receipt=self._real_pdf("Comprovante Pix\nBeneficiario: PESSOA TESTE\nValor pago: R$ 300,00")
+        result=s.eligible_receipt_accounts(receipt)
+        self.assertEqual(result["status"],"compound")
+        self.assertEqual(result["combinations"],[[first,second]])
+        with self.assertRaises(ValueError):
+            s.register_compound_receipt([first,1],"2026-12-01",receipt)
+        original=self._real_pdf("BOLETO ORIGINAL")
+        s.upload_pdf(first,original,"boleto.pdf")
+        before=s.pdf_path(first).read_bytes()
+        real_merge=s.pdf_workflows.merge_receipt
+        calls=[]
+        def fail_second(*args,**kwargs):
+            calls.append(1)
+            if len(calls)==2:raise RuntimeError("Falha simulada")
+            return real_merge(*args,**kwargs)
+        with patch.object(s.pdf_workflows,"merge_receipt",side_effect=fail_second):
+            with self.assertRaises(RuntimeError):
+                s.register_compound_receipt([first,second],"2026-12-01",receipt)
+        self.assertEqual(s.pdf_path(first).read_bytes(),before)
+        with s.connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pagamentos").fetchone()[0],0)
+        result=s.register_compound_receipt([first,second],"2026-12-01",receipt)
+        self.assertEqual(result["paid"],[first,second])
+        with s.connection() as conn:
+            rows=conn.execute("SELECT conta_id,valor_pago,pdf_comprovante,detalhes_conferencia FROM pagamentos ORDER BY conta_id").fetchall()
+            self.assertEqual([r["conta_id"] for r in rows],[first,second])
+            self.assertEqual(sum(r["valor_pago"] for r in rows),300)
+            self.assertTrue(all(Path(r["pdf_comprovante"]).is_file() and "GRUPO:"+result["group"] in r["detalhes_conferencia"] for r in rows))
+        with self.assertRaises(ValueError):
+            s.register_compound_receipt([first,second],"2026-12-01",receipt)
+
     def test_eligible_receipt_endpoint_lists_both_accounts_read_only(self):
         second = self._clone_same_due_amount_for_receipt_check()
         original = self._real_pdf("BOLETO ORIGINAL")
