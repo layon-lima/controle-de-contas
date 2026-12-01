@@ -1358,6 +1358,10 @@ def register_payment_with_receipt(account_id: int, paid_on: str, data: bytes, *,
 
 def register_compound_receipt(ids, paid_on, data):
     """One confirmed transfer allocated across multiple payables, one DB commit."""
+    if __package__:
+        from . import compound_pdf
+    else:
+        import compound_pdf
     pdf_workflows.check_pdf(data)
     require_r2_for_pdf_upload()
     if not isinstance(ids,list) or not 2<=len(ids)<=20 or any(type(i) is not int or i<=0 for i in ids) or len(set(ids))!=len(ids):
@@ -1405,11 +1409,20 @@ def register_compound_receipt(ids, paid_on, data):
                     rec={"id":aid,"info":info,"target":target,"temp":temporary,"backup":backup,"existing":existing,
                          "replaced":False,"remote_attempt":False,"remote_before":None}
                     records.append(rec)
-                    rec["pages"]=pdf_workflows.merge_receipt(existing,data,temporary)
                     if backup:
                         shutil.copy2(target,backup)
                     if remote and r2_bridge.metadata(aid,fresh=True) is not None:
                         rec["remote_before"]=r2_bridge.read_pdf(aid)
+                    if rec["remote_before"] is not None:
+                        if existing is None or existing.read_bytes()!=rec["remote_before"]:
+                            raise ValueError("PDF local e R2 divergentes; restaure o original antes de pagar.")
+                # Create one PDF and copy its exact bytes to each distinct account path.
+                pages=compound_pdf.merge_compound([rec["existing"] for rec in records],data,records[0]["temp"])
+                for rec in records[1:]:
+                    rec["temp"].parent.mkdir(parents=True,exist_ok=True)
+                    shutil.copyfile(records[0]["temp"],rec["temp"])
+                for rec in records:
+                    rec["pages"]=pages
                 # All originals prepared before any replacement. No partial DB payments.
                 for rec in records:
                     aid=rec["id"]; info=rec["info"]; target=rec["target"]
@@ -1420,7 +1433,7 @@ def register_compound_receipt(ids, paid_on, data):
                     values={"conta_id":aid,"valor_pago":float(info["valor"]),"data_pagamento":paid_on,
                             "beneficiario":str(info.get("fornecedor") or ""),"documento_beneficiario":str(info.get("documento") or ""),
                             "pdf_comprovante":str(target),"resultado_conferencia":"Confirmado pelo usuário",
-                            "detalhes_conferencia":"Pagamento composto confirmado. GRUPO:"+group+" "+marker,
+                            "detalhes_conferencia":"Pagamento composto confirmado. GRUPO:"+group+" "+marker+" "+compound_pdf.MARK,
                             "criado_em":stamp(),"atualizado_em":stamp()}
                     missing=[r["name"] for r in table.values() if r["notnull"] and r["dflt_value"] is None and not r["pk"] and r["name"] not in values]
                     if missing:
