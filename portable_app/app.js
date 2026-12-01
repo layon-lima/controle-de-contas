@@ -916,6 +916,8 @@ function openMenu(id,event){
   menu.querySelector('[data-action="pdf"]').disabled=!a.has_pdf;
   menu.querySelector('[data-action="reanalyze"]').disabled=!a.has_pdf;
   menu.querySelector('[data-action="copy-pdf-image"]').disabled=!a.has_pdf;
+  const shareAction=menu.querySelector('[data-action="share-pdf"]');
+  if(shareAction)shareAction.disabled=!a.has_pdf;
   menu.querySelector('[data-action="cancel-suggestion"]').disabled=!a.suggested_at;
   menu.querySelector('[data-action="send-history"]').hidden=!a.has_send_history;
   menu.querySelector('[data-action="copy-code"]').disabled=!String(a.codigo_pagamento||a.pix_padrao||'').trim();
@@ -937,6 +939,56 @@ async function showPDF(receipt=false){
   const viewer=window.open(url,'_blank');
   if(!viewer)notice('Permita popups para visualizar o PDF.',true);
   setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+function sharePdfFilename(account){
+  // Nome legível sem caminhos do Windows ou caracteres de controle.
+  const base=String(account.observacoes||account.fornecedor||'Conta')
+    .replace(/\.pdf$/i,'').replace(/[<>:"/\\|?*\x00-\x1f]/g,' ')
+    .replace(/\s+/g,' ').trim().replace(/[. ]+$/g,'').slice(0,100)||'Conta';
+  return base+' - '+Number(account.id)+'.pdf';
+}
+async function sharePDFFile(account){
+  // Baixa apenas os bytes em memória, nunca grava em Downloads por padrão.
+  // Usa a mesma rota autenticada do PDF final, inclusive os PDFs compostos.
+  const activeDialog=$('backdrop').classList.contains('show');
+  if(activeDialog)throw new Error('Feche o formulário atual antes de compartilhar.');
+  notice('Preparando PDF completo…');
+  const blob=await fetchFinalPdfFromServer(account.id);
+  if($('backdrop').classList.contains('show'))return;
+  const file=new File([blob],sharePdfFilename(account),{type:'application/pdf'});
+  const payload={files:[file]};
+  let canShare=false;
+  try{canShare=typeof navigator.share==='function'&&typeof navigator.canShare==='function'&&navigator.canShare(payload);}
+  catch(_){}
+  const download=()=>{
+    const url=URL.createObjectURL(file);
+    const link=document.createElement('a');
+    link.href=url;link.download=file.name;
+    document.body.appendChild(link);
+    link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+    notice('Download do PDF solicitado.');
+  };
+  // Segundo clique explícito: a autorização do Web Share não expira durante a rede.
+  showModal('Compartilhar PDF',
+    canShare?'Envie o arquivo PDF completo, sem salvar na pasta Downloads.':
+      'Este navegador não permite compartilhar arquivos diretamente. Você pode baixar o PDF completo.',
+    '<p id="sharePdfInfo"></p><button type="button" id="sharePdfDownload" class="btn">Baixar PDF</button>',
+    canShare?'Compartilhar arquivo':'Fechar',
+    async()=>{
+      if(!canShare)return true;
+      try{
+        await navigator.share(payload);
+        notice('PDF entregue ao compartilhamento do dispositivo.');
+        return true;
+      }catch(error){
+        if(error?.name==='AbortError')return false;
+        notice('Não foi possível compartilhar neste dispositivo. Use Baixar PDF.',true);
+        return false;
+      }
+    });
+  $('sharePdfInfo').textContent=file.name+' • '+(file.size/1024).toFixed(0)+' KB';
+  $('sharePdfDownload').addEventListener('click',download);
 }
 async function copyPDFAsImage(account){
   // O navegador autoriza escrita de PNG com interação direta do usuário.
@@ -1585,6 +1637,7 @@ async function action(kind){
   try{
     if(kind==='pdf')await showPDF();
     else if(kind==='copy-pdf-image')await copyPDFAsImage(a);
+    else if(kind==='share-pdf')await sharePDFFile(a);
     else if(kind==='attach')$('uploadFile').click();
     else if(kind==='reanalyze'){
       const read=await api('/api/accounts/'+a.id+'/analyze');
