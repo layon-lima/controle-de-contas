@@ -2011,6 +2011,49 @@ class Handler(BaseHTTPRequestHandler):
                     result = identify_receipt(self.rfile.read(size))
                     self._json({"ok": True, **result})
                     return
+                if self.command == "POST" and route == "/api/pdf-review/page":
+                    # Authenticated, read-only preview. No browser PDF plugin,
+                    # no OCR, no external service, and no new account.
+                    import base64
+                    import fitz
+                    payload = self._body()
+                    page_no = payload.get("page", 1)
+                    if type(page_no) is not int or not 1 <= page_no <= 100000:
+                        raise ApiError(400, "Página inválida.")
+                    ticket = payload.get("ticket")
+                    aid = payload.get("account_id")
+                    if isinstance(ticket, str) and ticket:
+                        path, _, _ = pdf_workflows.take_preview(ticket)
+                        data = path.read_bytes()
+                    elif type(aid) is int and aid > 0:
+                        with connection() as conn:
+                            account(conn, aid)
+                        try:
+                            data = pdf_path(aid).read_bytes()
+                        except FileNotFoundError:
+                            if not r2_bridge.enabled():
+                                raise
+                            data = r2_bridge.read_pdf(aid)
+                    else:
+                        raise ApiError(400, "Documento de conferência não informado.")
+                    pdf_workflows.check_pdf(data)
+                    with fitz.open(stream=data, filetype="pdf") as doc:
+                        if doc.needs_pass:
+                            raise ApiError(400, "PDF protegido por senha.")
+                        if page_no > doc.page_count:
+                            raise ApiError(400, "Página fora do documento.")
+                        page = doc[page_no - 1]
+                        rect = page.rect
+                        if rect.width <= 0 or rect.height <= 0:
+                            raise ApiError(400, "Página com tamanho inválido.")
+                        scale = min(2.5, (6000000 / (rect.width * rect.height)) ** 0.5,
+                                    3500 / max(rect.width, rect.height))
+                        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale),
+                                              colorspace=fitz.csRGB, alpha=False)
+                        image = base64.b64encode(pix.tobytes("png")).decode("ascii")
+                        self._json({"ok": True, "page": page_no, "pages": doc.page_count,
+                                    "image": image})
+                    return
                 if self.command == "POST" and route == "/api/import/preview":
                     try:
                         size = int(self.headers.get("Content-Length") or 0)
