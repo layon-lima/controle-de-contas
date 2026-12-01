@@ -27,6 +27,46 @@ def pdf_text(data: bytes | Path) -> str:
         return "\n".join(pages)[:MAX_SCAN_TEXT]
 
 
+def receipt_text(data: bytes) -> str:
+    """Use the PDF text first; bounded local OCR for genuinely scanned receipts."""
+    text=pdf_text(data)
+    if len(text.strip())>=60:
+        return text
+    # OCR is local and limited to the existing two-page, timeout-bounded reader.
+    # A small in-memory cache avoids reading the same scan again at confirmation.
+    import tempfile
+    key=hashlib.sha256(data).hexdigest()
+    with _RECEIPT_OCR_LOCK:
+        if key in _RECEIPT_OCR_CACHE:
+            return _RECEIPT_OCR_CACHE[key]
+        try:
+            import fitz
+            with fitz.open(stream=data,filetype="pdf") as doc:
+                if not any(doc[n].get_images() for n in range(min(len(doc),2))):
+                    return text
+            if __package__:
+                from .ocr_hybrid import _read_scanned
+            else:
+                from ocr_hybrid import _read_scanned
+            with tempfile.TemporaryDirectory(prefix="cc_receipt_") as folder:
+                path=Path(folder)/"receipt.pdf"
+                path.write_bytes(data)
+                scanned=_read_scanned(path)
+            if scanned and len(scanned.strip())>len(text.strip()):
+                text=scanned[:MAX_SCAN_TEXT]
+        except (ImportError,OSError,ValueError,RuntimeError):
+            pass
+        if len(_RECEIPT_OCR_CACHE)>=12:
+            _RECEIPT_OCR_CACHE.pop(next(iter(_RECEIPT_OCR_CACHE)))
+        _RECEIPT_OCR_CACHE[key]=text
+    return text
+
+
+from threading import Lock
+_RECEIPT_OCR_LOCK=Lock()
+_RECEIPT_OCR_CACHE={}
+
+
 def _clean_text(value: object) -> str:
     t = unicodedata.normalize("NFKD", str(value or ""))
     return "".join(c for c in t if not unicodedata.combining(c)).upper()
@@ -235,7 +275,7 @@ def _same_details(a: dict, b: dict) -> bool:
 def verify_receipt(receipt: bytes, selected: dict,
                    accounts: list[dict], past_proofs: list[str]) -> dict:
     """Retorna diagnostico; quem chama decide se exige confirmacao humana."""
-    text = pdf_text(receipt)
+    text = receipt_text(receipt)
     markers = _labels(text)
     digest = hashlib.sha256(receipt).hexdigest()
     for record in past_proofs:
@@ -526,6 +566,10 @@ def _eligible_standard(text, accounts, past_proofs, digest):
         known_barcodes=_canonical_barcodes(codes["boleto"])
         if receipt_codes and known_barcodes and not receipt_codes.intersection(known_barcodes):
             continue
+        if any(markers[k] and codes[k] and not (markers[k]&codes[k]) for k in ("pix","txid","nosso_numero")):
+            continue
+        if markers["identifier"] and codes["txid"] and not (markers["identifier"]&codes["txid"]):
+            continue
         if doc and raw_doc and re.fullmatch(r"[\d./\s-]+",raw_doc) and len(_digits(raw_doc)) in (11,14) and not doc_ok and not pix_ok:
             continue
         if amount_ok and date_ok and (name_ok or doc_ok or pix_ok):
@@ -552,7 +596,7 @@ def _eligible_standard(text, accounts, past_proofs, digest):
 
 def eligible_receipt_accounts(receipt: bytes, accounts: list[dict], past_proofs: list[str]) -> dict:
     """Search by charge identity first, then corroborated metadata; always human confirmation."""
-    text=pdf_text(receipt)
+    text=receipt_text(receipt)
     digest=hashlib.sha256(receipt).hexdigest()
     if re.search(r"COMPROVANTE\s+DE\s+PAGAMENTO\s+DARF\b",_clean_text(text)):
         return _eligible_darf(text,accounts,past_proofs,digest)
@@ -562,7 +606,7 @@ def eligible_receipt_accounts(receipt: bytes, accounts: list[dict], past_proofs:
 def discover_receipt(receipt: bytes, accounts: list[dict],
                      past_proofs: list[str]) -> dict:
     """Escolhe sozinho a conta SOMENTE com identificador único da cobrança."""
-    text = pdf_text(receipt)
+    text = receipt_text(receipt)
     markers = _labels(text)
     facts = _receipt_facts(text)
     digest = hashlib.sha256(receipt).hexdigest()
