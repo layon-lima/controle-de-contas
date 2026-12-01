@@ -1377,7 +1377,6 @@ def register_compound_receipt(ids, paid_on, data):
         group=secrets.token_hex(12)
         records=[]
         remote=r2_bridge.enabled()
-        remote_ids=r2_bridge.existing_ids() if remote else set()
         try:
             with connection(write=True) as conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -1409,7 +1408,7 @@ def register_compound_receipt(ids, paid_on, data):
                     rec["pages"]=pdf_workflows.merge_receipt(existing,data,temporary)
                     if backup:
                         shutil.copy2(target,backup)
-                    if remote and aid in remote_ids:
+                    if remote and r2_bridge.metadata(aid,fresh=True) is not None:
                         rec["remote_before"]=r2_bridge.read_pdf(aid)
                 # All originals prepared before any replacement. No partial DB payments.
                 for rec in records:
