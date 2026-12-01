@@ -507,13 +507,13 @@ def _eligible_standard(text, accounts, past_proofs, digest):
         except (TypeError,ValueError):
             amount_ok=False
         date_ok=not due or str(account.get("vencimento") or "")[:10]==due
-        name_ok=_name_matches(facts["recipient"],account.get("fornecedor"))
+        name_ok=any(_name_matches(facts["recipient"],name) for name in (account.get("fornecedor"),account.get("funcionario_nome")))
         doc=facts["recipient_document"]
         raw_doc=str(account.get("documento") or "")
-        account_pix=_pix_key(account.get("codigo_pagamento"))
-        doc_ok=bool(doc and (doc==_digits(raw_doc) or doc==account_pix))
+        account_keys={_pix_key(account.get("codigo_pagamento")), _pix_key(account.get("pix_padrao"))}-{""}
+        doc_ok=bool(doc and (doc==_digits(raw_doc) or doc in account_keys))
         key=_pix_key(facts["recipient_pix"])
-        pix_ok=bool(key and key==account_pix)
+        pix_ok=bool(key and key in account_keys)
         if not strong and amount_ok and any(markers[k] for k in ("nosso_numero","txid","identifier","boleto")):
             # Only inspect PDFs of plausible candidates; avoid scanning whole storage.
             if name_ok or doc_ok or pix_ok or (due and date_ok):
@@ -525,6 +525,8 @@ def _eligible_standard(text, accounts, past_proofs, digest):
         # Explicitly different charge barcodes must not be treated as eligible.
         known_barcodes=_canonical_barcodes(codes["boleto"])
         if receipt_codes and known_barcodes and not receipt_codes.intersection(known_barcodes):
+            continue
+        if doc and raw_doc and re.fullmatch(r"[\d./\s-]+",raw_doc) and len(_digits(raw_doc)) in (11,14) and not doc_ok and not pix_ok:
             continue
         if amount_ok and date_ok and (name_ok or doc_ok or pix_ok):
             reason="Valor e "+("CPF/CNPJ do recebedor" if doc_ok else "chave Pix" if pix_ok else "nome do recebedor")
