@@ -279,14 +279,52 @@ class ReceiptMatchTests(unittest.TestCase):
         self.assertEqual(result["status"], "eligible")
         self.assertEqual(result["candidate_ids"], [1])
 
-    def test_eligible_receipt_missing_one_field_cannot_suggest_from_only_two(self):
+    def test_eligible_pix_without_due_lists_all_matching_name_and_amount(self):
         receipt = pdf("Comprovante Pix", "Dados de quem recebeu",
                       "Nome: RECEITA FEDERAL", "Valor: R$ 25,00")
         result = rm.eligible_receipt_accounts(
-            receipt, [account(1, amount=25, due="2026-10-21")], [])
-        self.assertEqual(result["status"], "unverified")
-        self.assertEqual(result["candidate_ids"], [])
-        self.assertIn("vencimento", result["reason"])
+            receipt, [account(1, amount=25, due="2026-10-21"),
+                      account(2, amount=25, due="2026-11-21"),
+                      account(3, supplier="RECEITA ESTADUAL",amount=25),
+                      account(4, amount=26)], [])
+        self.assertEqual(result["status"], "eligible")
+        self.assertEqual(result["candidate_ids"], [1,2])
+        self.assertIsNone(result["matched_account_id"])
+        self.assertIn("vencimento ausente",result["candidate_reasons"]["1"])
+
+    def test_eligible_abbreviated_supplier_and_multiline_bank_fields(self):
+        receipt=pdf("Comprovante de pagamento", "Beneficiario:",
+                    "EQUATORIAL MARANHAO DISTRIB ENERGIA",
+                    "Valor pago", "R$ 1.234,56", "Data do pagamento", "30/11/2026")
+        result=rm.eligible_receipt_accounts(receipt,[
+            account(1,supplier="EQUATORIAL MARANHAO DISTRIBUICAO DE ENERGIA S.A.",amount=1234.56),
+            account(2,supplier="EQUATORIAL PIAUI DISTRIBUICAO DE ENERGIA S.A.",amount=1234.56)],[])
+        self.assertEqual(result["candidate_ids"],[1])
+        self.assertEqual(result["payment_date"],"2026-11-30")
+
+    def test_eligible_recipient_document_and_pix_are_compared_with_exact_value(self):
+        receipt=pdf("Comprovante Pix","Dados de quem recebeu","Nome: NOME COMERCIAL",
+                    "CPF/CNPJ: 12.345.678/0001-90","Valor pago: 25,00",
+                    "Dados de quem pagou","Nome: PAGADOR")
+        good={**account(1,supplier="RAZAO SOCIAL",amount=25),"documento":"12345678000190"}
+        other={**account(2,supplier="NOME COMERCIAL",amount=25),"documento":"12345678000270"}
+        wrong={**good,"id":3,"valor":26}
+        result=rm.eligible_receipt_accounts(receipt,[good,other,wrong],[])
+        self.assertEqual(result["candidate_ids"],[1])
+        self.assertIn("CPF/CNPJ",result["candidate_reasons"]["1"])
+
+    def test_eligible_barcode_44_matches_47_and_excludes_paid_match(self):
+        line=self.one["codigo_pagamento"]
+        barcode=line[:4]+line[32]+line[33:47]+line[4:9]+line[10:20]+line[21:31]
+        receipt=pdf("Comprovante de pagamento","Codigo de barras: "+barcode,"Valor pago: R$ 270,35")
+        result=rm.eligible_receipt_accounts(receipt,[self.one,self.two],[])
+        self.assertEqual(result["candidate_ids"],[1])
+        self.assertEqual(rm.eligible_receipt_accounts(receipt,[{**self.one,"is_paid":1},self.two],[])["status"],"conflict")
+
+    def test_eligible_amount_alone_still_cannot_associate(self):
+        result=rm.eligible_receipt_accounts(pdf("Comprovante Pix","Valor pago: 25,00"),[account(1,amount=25)],[])
+        self.assertEqual(result["status"],"unverified")
+        self.assertEqual(result["candidate_ids"],[])
 
     def test_eligible_receipt_duplicate_hash_and_e2e_still_block(self):
         e2e = "E12345678" + "A" * 23
