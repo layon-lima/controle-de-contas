@@ -1481,7 +1481,7 @@ function confirmCompoundReceipt(file,report){
   const ids=new Set(report.candidate_ids.map(Number));
   const eligible=accounts.filter(a=>ids.has(Number(a.id))&&a.status!=='Paga')
     .sort((a,b)=>String(a.vencimento).localeCompare(String(b.vencimento))||Number(a.id)-Number(b.id));
-  if(eligible.length!==ids.size)throw new Error('As contas mudaram. Importe novamente o comprovante.');
+  if(eligible.length!==ids.size||eligible.some(a=>Math.round(Number(a.valor)*100)!==report.candidate_amounts[String(a.id)]))throw new Error('As contas mudaram. Importe novamente o comprovante.');
   const alternatives=report.combinations||[];
   const suggested=new Set(alternatives[0]||[]);
   const options=eligible.map(a=>'<label class="receipt-eligible-option">'+
@@ -1493,7 +1493,7 @@ function confirmCompoundReceipt(file,report){
     '<option value="">Seleção manual</option></select></label>':'';
   const content='<div class="receipt-drop-status receipt-warning">Possível pagamento composto — '+esc(report.employee_name)+
     '</div><p class="hint">Confira as contas sugeridas. Você pode alterar a seleção; o total deve coincidir exatamente com o comprovante.</p>'+
-    combo+'<div class="receipt-eligible-list">'+options+'</div>'+
+    (report.search_limited?'<p class="hint">Busca extensa: confira manualmente se a combinação desejada não estiver sugerida.</p>':'')+combo+'<div class="receipt-eligible-list">'+options+'</div>'+
     '<div class="compound-total" id="compoundTotal" role="status"></div>'+
     '<label class="field">Data do pagamento<input type="date" id="eligiblePaidOn" value="'+esc(report.payment_date||localToday())+'"></label>'+
     '<p class="hint">O mesmo comprovante será anexado às contas selecionadas. Nenhuma baixa antes da confirmação.</p>';
