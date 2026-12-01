@@ -1422,27 +1422,28 @@ function isReceiptFilename(name){
 let receiptImportBusy=false;
 function confirmEligibleReceipt(file, report){
   const ids=new Set((report.candidate_ids||[]).map(Number));
-  const eligible=accounts.filter(a=>ids.has(a.id)&&a.status!=='Paga')
+  const eligible=accounts.filter(a=>ids.has(Number(a.id))&&a.status!=='Paga')
     .sort((a,b)=>a.id-b.id);
   if(!eligible.length)throw new Error('Nenhuma conta em aberto elegível.');
   const options=eligible.map(a=>
     '<label class="receipt-eligible-option">'+
       '<input type="radio" name="receiptEligible" value="'+a.id+'"'+
-        (eligible.length===1?' checked':'')+'>'+
+        (eligible.length===1&&String(report.candidate_reasons?.[String(a.id)]||'').startsWith('Identificador')?' checked':'')+'>'+
       '<span class="receipt-eligible-details">'+
         '<strong>Conta #'+a.id+' — '+esc(a.fornecedor)+'</strong>'+
         '<span>'+esc(money(a.valor))+' · vence '+esc(dateBR(a.vencimento))+'</span>'+
         '<span>Observações: '+esc(a.observacoes||'—')+'</span>'+
+        '<span>Correspondência: '+esc(report.candidate_reasons?.[String(a.id)]||'Identificadores do documento')+'</span>'+
         (a.pagador?'<span>Pagador: '+esc(a.pagador)+'</span>':'')+
       '</span></label>'
   ).join('');
   const date=report.payment_date||localToday();
   const content=
     '<div class="receipt-drop-status receipt-warning">'+
-      eligible.length+' conta(s) elegível(is) por '+
-      (report.receipt_type==='darf'?'número do DARF ou código de barras':
-       'recebedor, valor e vencimento')+
-      '. Confira e escolha a correta.</div>'+
+      eligible.length+' conta(s) em aberto encontrada(s). Confira e escolha a correta.</div>'+
+    '<p class="hint">Recebedor: '+esc(report.recipient||'Não identificado')+
+    ' · Valor: '+esc(report.receipt_value==null?'Não identificado':money(report.receipt_value))+
+    ' · Vencimento: '+esc(report.receipt_due?dateBR(report.receipt_due):'Não informado no comprovante')+'</p>'+
     '<div class="receipt-eligible-list">'+options+'</div>'+
     '<label class="field" style="margin-top:12px">Data do pagamento'+
       '<input type="date" id="eligiblePaidOn" value="'+esc(date)+'"></label>'+
@@ -1451,7 +1452,7 @@ function confirmEligibleReceipt(file, report){
     'Confirmar pagamento e anexar',async()=>{
       const chosen=document.querySelector('input[name="receiptEligible"]:checked');
       const id=Number(chosen?.value||0);
-      if(!ids.has(id)||!eligible.some(a=>a.id===id))
+      if(!ids.has(id)||!eligible.some(a=>Number(a.id)===id))
         throw new Error('Selecione uma das contas elegíveis.');
       const paidOn=$('eligiblePaidOn').value;
       if(!paidOn)throw new Error('Informe a data do pagamento.');
@@ -1468,7 +1469,7 @@ function confirmEligibleReceipt(file, report){
       if(!result.ok||!saved.ok)
         throw new Error(saved.error||'Não foi possível registrar o pagamento.');
       selected=id;
-      const associated=eligible.find(a=>a.id===id);
+      const associated=eligible.find(a=>Number(a.id)===id);
       if(associated)await autoSaveFinalPdfToWindows(id,associated);
       // Comprovante identificado nao troca a visualizacao atual.
       await reload();
@@ -1499,7 +1500,7 @@ async function importDroppedReceipt(file){
     });
     const report=await response.json().catch(()=>({error:'Resposta inválida da conferência.'}));
     if(!response.ok||!report.ok)
-      throw new Error(report.error||'Não foi possível ler o comprovante.');
+      throw new Error(report.error||report.erro||'Não foi possível ler o comprovante.');
     if(report.status!=='eligible'||!report.candidate_ids?.length)
       throw new Error('Nenhuma conta elegível: '+(report.reason||'não foi possível conferir os dados.'));
     await reload();
