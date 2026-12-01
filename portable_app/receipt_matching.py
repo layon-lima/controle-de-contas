@@ -78,38 +78,54 @@ def _pix_txid(payload: str) -> str:
 
 
 def _receipt_facts(text: str) -> dict:
-    """Extrai dados do comprovante em português, sem confundir data e vencimento."""
+    """Read common bank layouts, including labels on a separate line."""
     normalized = _clean_text(text)
 
-    def first(expression: str) -> str:
+    def first(expression):
         found = re.search(expression, normalized, re.MULTILINE)
-        return found.group(1) if found else ""
+        return found.group(1).strip() if found else ""
 
-    def date_br(raw: str) -> str:
-        if not raw:
-            return ""
-        try:
-            return datetime.strptime(raw, "%d/%m/%Y").date().isoformat()
-        except ValueError:
-            return ""
+    def date_br(raw):
+        for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%y"):
+            try:
+                return datetime.strptime(raw, fmt).date().isoformat()
+            except ValueError:
+                pass
+        return ""
 
-    numbers = re.findall(
-        r"\bVALOR(?:\s+(?:PAGO|DA TRANSACAO))?\s*:\s*R\$\s*"
-        r"(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2})", normalized
-    )
-    amounts = {round(float(x.replace(".", "").replace(",", ".")), 2) for x in numbers}
-    paid_value = next(iter(amounts)) if len(amounts) == 1 else None
+    money = r"(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2}|\d+\.\d{2})(?!\d)"
+    def amounts(labels):
+        return {round(float(x.replace(".", "").replace(",", ".") if "," in x else x), 2)
+                for x in re.findall(r"(?m)^\s*(?:" + labels + r")\s*[:\-]?\s*(?:R\$\s*)?" + money, normalized)}
+    values = amounts(r"VALOR (?:PAGO|DO PAGAMENTO|DA TRANSACAO|TRANSFERIDO|ENVIADO|TOTAL|LIQUIDO)|TOTAL PAGO")
+    if not values:
+        values = amounts(r"VALOR(?: DO PIX| DA TRANSFERENCIA| DO BOLETO)?")
+    if not values:
+        values = {round(float(x.replace(".", "").replace(",", ".") if "," in x else x), 2)
+                  for x in re.findall(r"(?m)^\s*R\$\s*" + money + r"\s*$", normalized)}
+    paid_value = next(iter(values)) if len(values) == 1 else None
+    date_pattern = r"(\d{2}[/-]\d{2}[/-]\d{4}|\d{4}-\d{2}-\d{2}|\d{2}/\d{2}/\d{2})(?!\d)"
+    recipient_block = first(r"(?ms)^\s*(?:DADOS (?:DE QUEM RECEBEU|DO RECEBEDOR|DO BENEFICIARIO|DO FAVORECIDO|DO DESTINATARIO)|QUEM RECEBEU|DESTINO)\s*:?\s*\n(.*?)(?=^\s*(?:DADOS (?:DE QUEM PAGOU|DO PAGADOR|DO REMETENTE)|QUEM PAGOU|ORIGEM)\b|\Z)")
+    def in_block(expression):
+        match = re.search(expression, recipient_block, re.MULTILINE)
+        return match.group(1).strip() if match else ""
+    recipient = (in_block(r"^\s*(?:NOME(?: COMPLETO)?|RAZAO SOCIAL)\s*:?\s*([^\n]+)")
+                 or first(r"^\s*(?:NOME (?:DO|DA) (?:BENEFICIARIO|RECEBEDOR|FAVORECIDO|DESTINATARIO)|BENEFICIARIO FINAL|BENEFICIARIO|FAVORECIDO|RECEBEDOR|DESTINATARIO)\s*:?\s*([^\n]+)"))
+    if recipient and re.match(r"^(?:CPF|CNPJ|DADOS|BANCO|INSTITUICAO|AGENCIA|CONTA|NOME)\b\s*:", recipient):
+        recipient = ""
+    document_pattern = r"((?:\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2})|(?:\d{3}\.?\d{3}\.?\d{3}-?\d{2}))(?!\d)"
+    doc = (in_block(r"^\s*(?:CPF\s*/\s*CNPJ|CNPJ\s*/\s*CPF|CPF|CNPJ)\s*:?\s*" + document_pattern)
+           or first(r"^\s*(?:CPF\s*/\s*CNPJ|CNPJ|CPF)\s+(?:DO|DA)\s+(?:BENEFICIARIO|RECEBEDOR|FAVORECIDO|DESTINATARIO)\s*:?\s*" + document_pattern))
+    pix_key = (in_block(r"^\s*CHAVE PIX\s*:?\s*([^\n]+)")
+               or first(r"^\s*CHAVE PIX(?: DO RECEBEDOR| DO BENEFICIARIO)?\s*:\s*([^\n]+)"))
     return {
         "receipt_value": paid_value,
-        "receipt_due": date_br(first(
-            r"\b(?:VENCIMENTO|DATA DE VENCIMENTO|DATA DO VENCIMENTO)"
-            r"\s*:\s*(\d{2}/\d{2}/\d{4})")),
-        "payment_date": date_br(first(r"\bDATA DO DEBITO\s*:\s*(\d{2}/\d{2}/\d{4})"))
-                        or date_br(first(r"^\s*(\d{2}/\d{2}/\d{4})\s*-")),
-        "recipient": (first(r"\bDADOS DE QUEM RECEBEU\s*\n\s*NOME\s*:\s*([^\n]+)")
-                      or first(r"^\s*(?:RECEBEDOR|BENEFICIARIO|FAVORECIDO|"
-                               r"DESTINATARIO|NOME DO RECEBEDOR|NOME DO FAVORECIDO)"
-                               r"\s*:\s*([^\n]+)")),
+        "receipt_due": date_br(first(r"^\s*(?:DATA (?:DE|DO) )?VENCIMENTO\s*:?\s*" + date_pattern)),
+        "payment_date": date_br(first(r"^\s*(?:DATA (?:DO DEBITO|DO PAGAMENTO|DA TRANSACAO|DA TRANSFERENCIA|DE PAGAMENTO)|PAGO EM|EFETUADO EM)\s*:?\s*" + date_pattern))
+                        or date_br(first(r"^\s*" + date_pattern + r"\s*-")),
+        "recipient": recipient,
+        "recipient_document": _digits(doc),
+        "recipient_pix": pix_key,
         "payer": first(r"\bDADOS DE QUEM PAGOU\s*\n\s*NOME\s*:\s*([^\n]+)"),
     }
 
@@ -402,67 +418,143 @@ def _standard_name(value: object) -> str:
     return " ".join(re.sub(r"[^A-Z0-9]+", " ", _clean_text(value)).split())
 
 
-def eligible_receipt_accounts(receipt: bytes, accounts: list[dict],
-                              past_proofs: list[str]) -> dict:
-    """Retorna TODAS as contas em aberto com recebedor + valor + vencimento iguais.
+def _name_tokens(value):
+    tokens = _standard_name(value).split()
+    suffixes = {"LTDA", "LIMITADA", "SA", "ME", "EPP", "EIRELI", "S", "A", "S/A"}
+    while tokens and tokens[-1] in suffixes:
+        tokens.pop()
+    return [t for t in tokens if t not in {"DE", "DA", "DO", "DAS", "DOS", "E"}]
 
-    A elegibilidade não é prova de identidade. Não seleciona nem quita conta.
-    """
-    text = pdf_text(receipt)
-    digest = hashlib.sha256(receipt).hexdigest()
-    if re.search(r"COMPROVANTE\s+DE\s+PAGAMENTO\s+DARF\b",
-                 _clean_text(text)):
-        return _eligible_darf(text, accounts, past_proofs, digest)
+
+def _name_matches(left, right):
+    a, b = _name_tokens(left), _name_tokens(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    # Abbreviation/truncation only with substantial corroborating tokens.
+    # Never match just the first name or a generic shared word.
+    if len(a) < 2 or len(b) < 2:
+        return False
+    short, long = sorted((a,b), key=len)
+    if len(long)-len(short)>2:
+        return False
+    exact=0
+    pos=0
+    for token in short:
+        while pos<len(long):
+            candidate=long[pos]
+            pos+=1
+            if token==candidate:
+                exact+=int(len(token)>=3)
+                break
+            if len(token)>=3 and candidate.startswith(token):
+                break
+            if len(token)==1 and candidate.startswith(token):
+                break
+        else:
+            return False
+    return exact>=2
+
+
+def _canonical_barcodes(values):
+    output=set()
+    for raw in values:
+        code=_bank_code(raw)
+        if not code:
+            continue
+        output.add(code)
+        if len(code)==47:
+            output.add(code[:4]+code[32]+code[33:47]+code[4:9]+code[10:20]+code[21:31])
+        elif len(code)==48 and code.startswith("8"):
+            output.add("".join(code[k:k+11] for k in (0,12,24,36)))
+    return output
+
+
+def _pix_key(value):
+    raw=str(value or "").strip().lower()
+    if "@" in raw or re.fullmatch(r"[a-f0-9-]{36}",raw):
+        return raw
+    if re.fullmatch(r"[+\d().\s-]+",raw):
+        return _digits(raw)
+    return ""
+
+
+def _eligible_standard(text, accounts, past_proofs, digest):
     facts = _receipt_facts(text)
     markers = _labels(text)
     e2es = sorted(markers["e2e"])
-    base = {**facts, "candidate_ids": [], "matched_account_id": None}
-
-    for historical in past_proofs:
-        old = str(historical or "")
-        if "SHA256:" + digest in old or any("E2E:" + e2e in old for e2e in e2es):
-            return {**base, "status": "conflict",
-                    "reason": "Este comprovante ou transação já foi registrado."}
-
-    recipient = _standard_name(facts.get("recipient"))
-    value = facts.get("receipt_value")
-    due = facts.get("receipt_due")
-    if not recipient or value is None or not due:
-        missing = []
-        if not recipient:
-            missing.append("recebedor")
-        if value is None:
-            missing.append("valor")
-        if not due:
-            missing.append("vencimento")
-        return {**base, "status": "unverified",
-                "reason": "Não foi possível ler: " + ", ".join(missing) + "."}
-
-    valid = []
-    paid = []
+    base = {**facts, "candidate_ids": [], "matched_account_id": None, "candidate_reasons": {}}
+    if any("SHA256:" + digest in str(old or "") or
+           any("E2E:" + e in str(old or "") for e in e2es) for old in past_proofs):
+        return {**base,"status":"conflict","reason":"Este comprovante ou transação já foi registrado."}
+    value=facts["receipt_value"]
+    due=facts["receipt_due"]
+    receipt_codes=_canonical_barcodes(markers["boleto"])
+    charge_keys=("pix","nosso_numero","txid","identifier")
+    exact=[]
+    compatible=[]
     for account in accounts:
-        if _standard_name(account.get("fornecedor")) != recipient:
-            continue
-        if str(account.get("vencimento") or "")[:10] != due:
-            continue
+        aid=int(account["id"])
+        codes=_account_codes(account)
+        def charge_match(codes):
+            return (bool(receipt_codes & _canonical_barcodes(codes["boleto"])) or
+                    any(codes[k] & markers[k] for k in charge_keys) or
+                    bool(codes["txid"] & markers["identifier"]))
+        strong=charge_match(codes)
         try:
-            account_value = round(float(account.get("valor") or 0), 2)
-        except (TypeError, ValueError):
+            amount_ok=value is not None and abs(round(float(account.get("valor") or 0),2)-value)<.005
+        except (TypeError,ValueError):
+            amount_ok=False
+        date_ok=not due or str(account.get("vencimento") or "")[:10]==due
+        name_ok=_name_matches(facts["recipient"],account.get("fornecedor"))
+        doc=facts["recipient_document"]
+        raw_doc=str(account.get("documento") or "")
+        account_pix=_pix_key(account.get("codigo_pagamento"))
+        doc_ok=bool(doc and (doc==_digits(raw_doc) or doc==account_pix))
+        key=_pix_key(facts["recipient_pix"])
+        pix_ok=bool(key and key==account_pix)
+        if not strong and amount_ok and any(markers[k] for k in ("nosso_numero","txid","identifier","boleto")):
+            # Only inspect PDFs of plausible candidates; avoid scanning whole storage.
+            if name_ok or doc_ok or pix_ok or (due and date_ok):
+                codes=_account_codes(account,include_pdf=True)
+                strong=charge_match(codes)
+        if strong:
+            exact.append((account,amount_ok,date_ok))
             continue
-        if abs(account_value - value) > .005:
+        # Explicitly different charge barcodes must not be treated as eligible.
+        known_barcodes=_canonical_barcodes(codes["boleto"])
+        if receipt_codes and known_barcodes and not receipt_codes.intersection(known_barcodes):
             continue
-        (paid if account.get("is_paid") else valid).append(int(account["id"]))
+        if amount_ok and date_ok and (name_ok or doc_ok or pix_ok):
+            reason="Valor e "+("CPF/CNPJ do recebedor" if doc_ok else "chave Pix" if pix_ok else "nome do recebedor")
+            reason+=(" e vencimento" if due else " — vencimento ausente no comprovante")
+            compatible.append((account,reason))
+    if exact:
+        matches=[(a,"Identificador da cobrança"+(" e valor" if value is not None else "")) for a,ok,dok in exact if (ok or value is None) and dok]
+        if not matches:
+            return {**base,"status":"conflict","reason":"Identificador localizado, mas valor ou vencimento diverge. Confira o documento."}
+    else:
+        matches=compatible
+    unpaid=[(int(a["id"]),reason) for a,reason in matches if not a.get("is_paid")]
+    if unpaid:
+        return {**base,"status":"eligible","candidate_ids":sorted(a for a,_ in unpaid),
+                "candidate_reasons":{str(a):reason for a,reason in unpaid},
+                "reason":"Confira os dados e escolha a conta. Nenhum pagamento foi registrado."}
+    if matches:
+        return {**base,"status":"conflict","reason":"Somente contas já pagas correspondem a estes dados."}
+    missing=[label for label,key in (("valor","receipt_value"),("recebedor","recipient")) if facts.get(key) is None or facts.get(key)==""]
+    return {**base,"status":"unverified","reason":("Não foi possível ler: "+", ".join(missing)+". " if missing else "")+
+            "Nenhuma conta corresponde aos dados disponíveis."}
 
-    if valid:
-        return {**base, "status": "eligible", "candidate_ids": sorted(valid),
-                "reason": (str(len(valid)) +
-                           " conta(s) em aberto com recebedor, valor e vencimento iguais. "
-                           "A escolha e a confirmação são feitas pelo usuário.")}
-    if paid:
-        return {**base, "status": "conflict",
-                "reason": "Somente contas já pagas correspondem a estes dados."}
-    return {**base, "status": "unverified",
-            "reason": "Nenhuma conta em aberto corresponde a recebedor, valor e vencimento."}
+
+def eligible_receipt_accounts(receipt: bytes, accounts: list[dict], past_proofs: list[str]) -> dict:
+    """Search by charge identity first, then corroborated metadata; always human confirmation."""
+    text=pdf_text(receipt)
+    digest=hashlib.sha256(receipt).hexdigest()
+    if re.search(r"COMPROVANTE\s+DE\s+PAGAMENTO\s+DARF\b",_clean_text(text)):
+        return _eligible_darf(text,accounts,past_proofs,digest)
+    return _eligible_standard(text,accounts,past_proofs,digest)
 
 
 def discover_receipt(receipt: bytes, accounts: list[dict],
