@@ -321,6 +321,30 @@ class ReceiptMatchTests(unittest.TestCase):
         self.assertEqual(result["candidate_ids"],[1])
         self.assertEqual(rm.eligible_receipt_accounts(receipt,[{**self.one,"is_paid":1},self.two],[])["status"],"conflict")
 
+    def test_compound_employee_only_and_exact_sum(self):
+        employees=[{"id":8,"nome":"PESSOA TESTE","chave_pix":"teste@example.com"}]
+        receipt=pdf("Comprovante Pix","Beneficiario: PESSOA TESTE","Valor pago: R$ 300,00")
+        rows=[{**account(1,supplier="PESSOA TESTE",amount=200),"funcionario_id":8},
+              {**account(2,supplier="PESSOA TESTE",amount=100),"funcionario_id":8},
+              {**account(3,supplier="PESSOA TESTE",amount=200),"funcionario_id":8},
+              {**account(4,supplier="PESSOA TESTE",amount=100),"funcionario_id":99},
+              {**account(5,supplier="PESSOA TESTE",amount=100),"funcionario_id":8,"is_paid":True}]
+        self.assertEqual(rm.eligible_receipt_accounts(receipt,rows,[])["status"],"unverified")
+        result=rm.eligible_receipt_accounts(receipt,rows,[],employees)
+        self.assertEqual(result["status"],"compound")
+        self.assertEqual(set(result["candidate_ids"]),{1,2,3})
+        self.assertEqual({frozenset(g) for g in result["combinations"]},{frozenset((1,2)),frozenset((2,3))})
+        self.assertEqual(result["target_cents"],30000)
+        self.assertEqual(rm.eligible_receipt_accounts(receipt,rows,["SHA256:"+hashlib.sha256(receipt).hexdigest()],employees)["status"],"conflict")
+        larger={**account(6,supplier="PESSOA TESTE",amount=350),"funcionario_id":8}
+        self.assertEqual(rm.eligible_receipt_accounts(receipt,rows+[larger],[],employees)["status"],"unverified")
+        exact={**account(7,supplier="PESSOA TESTE",amount=300),"funcionario_id":8}
+        self.assertEqual(rm.eligible_receipt_accounts(receipt,rows+[exact],[],employees)["candidate_ids"],[7])
+        wrong=pdf("Comprovante Pix","Beneficiario: PESSOA TESTE","Valor pago: R$ 300,01")
+        self.assertEqual(rm.eligible_receipt_accounts(wrong,rows,[],employees)["status"],"unverified")
+        # No reuse of a single account to reach the sum.
+        self.assertEqual(rm.eligible_receipt_accounts(receipt,[rows[1]],[],employees)["status"],"unverified")
+
     def test_eligible_amount_alone_still_cannot_associate(self):
         result=rm.eligible_receipt_accounts(pdf("Comprovante Pix","Valor pago: 25,00"),[account(1,amount=25)],[])
         self.assertEqual(result["status"],"unverified")
