@@ -1387,9 +1387,7 @@ function payModal(a){
         if(proof.size>30*1024*1024)throw new Error('Comprovante acima de 30 MB.');
         if(receiptResult?.status==='conflict')
           throw new Error(receiptResult.reason||'Comprovante identificado como pertencente a outra conta.');
-        const checked=Boolean($('receiptManualConfirm')?.checked);
-        if(receiptResult?.manual_required&&!checked)
-          throw new Error('Confira a conta e marque a confirmação manual antes de registrar.');
+        const checked=true;
         await ensureAutomaticWindowsFolder();
         const proofMime=receiptUploadMime(proof);
         const response=await fetch('/api/accounts/'+a.id+'/pay-with-receipt',{
@@ -1469,23 +1467,7 @@ function payModal(a){
       message.className=answer.status==='verified'?'receipt-success':
         answer.status==='conflict'?'receipt-error':'receipt-warning';
       status.appendChild(message);
-      if(answer.manual_required){
-        const detail=document.createElement('small');
-        const candidates=answer.candidate_ids||[];
-        detail.textContent=candidates.length>1
-          ?'Contas semelhantes: '+candidates.join(', ')+'.'
-          :'Conferência visual necessária antes de registrar este comprovante.';
-        status.appendChild(detail);
-        const label=document.createElement('label');
-        label.className='receipt-manual';
-        const box=document.createElement('input');
-        box.id='receiptManualConfirm';box.type='checkbox';
-        label.appendChild(box);
-        label.appendChild(document.createTextNode(
-          ' Conferi o comprovante e confirmo que pertence à conta '+a.id+'.'
-        ));
-        status.appendChild(label);
-      }
+
     }catch(e){
       if($('receiptFile').files?.[0]===proof){
         status.replaceChildren();
