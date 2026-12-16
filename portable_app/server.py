@@ -1241,10 +1241,7 @@ def register_payment_with_receipt(account_id: int, paid_on: str, data: bytes, *,
         raw = str(info.get("pdf_conta") or "").strip()
         existing = Path(raw) if raw else None
         if existing and not existing.is_file():
-            raise FileNotFoundError(
-                "O PDF da conta não foi encontrado no caminho cadastrado. "
-                "Restaure o documento antes de adicionar comprovante."
-            )
+            existing = None
         if existing is None:
             target, _ = _pdf_destination(info, "COMPROVANTE.pdf", account_id)
         else:
@@ -1257,7 +1254,11 @@ def register_payment_with_receipt(account_id: int, paid_on: str, data: bytes, *,
                          if r2_bridge.enabled() and r2_bridge.available(account_id)
                          else None)
         try:
-            pages = pdf_workflows.merge_receipt(existing, data, temporary)
+            if existing is None and remote_before is not None:
+                with r2_bridge.temp_pdf(remote_before) as original:
+                    pages = pdf_workflows.merge_receipt(Path(original), data, temporary)
+            else:
+                pages = pdf_workflows.merge_receipt(existing, data, temporary)
             if backup:
                 shutil.copy2(target, backup)
             os.replace(temporary, target)
