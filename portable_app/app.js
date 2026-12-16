@@ -1409,6 +1409,37 @@ function payModal(a){
       // O pagamento muda o status da conta, nunca o filtro da tela.
       await reload();return true;
     });
+  const receiptInput=$('receiptFile');
+  const pasteArea=document.createElement('div');
+  pasteArea.tabIndex=0;
+  pasteArea.style.cssText='border:1px dashed #aab5c1;border-radius:8px;padding:12px;margin:8px 0;text-align:center;cursor:text';
+  pasteArea.textContent='Cole o print do comprovante aqui (Ctrl+V)';
+  receiptInput.closest('label').after(pasteArea);
+  $('dialogBody').addEventListener('paste',function receiptPaste(event){
+    if(!receiptInput.isConnected||!$('backdrop').classList.contains('show'))return;
+    const item=Array.from(event.clipboardData?.items||[]).find(i=>i.kind==='file'&&i.type.startsWith('image/'));
+    if(!item)return;
+    event.preventDefault();
+    if(checkingReceipt)return;
+    const blob=item.getAsFile();
+    if(!blob)return;
+    if(blob.size>30*1024*1024){$('receiptCheck').textContent='Comprovante acima de 30 MB.';return;}
+    const dt=new DataTransfer();
+    dt.items.add(new File([blob],'comprovante.'+(blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1]||'png'),{type:blob.type}));
+    receiptInput.files=dt.files;
+    receiptInput.dispatchEvent(new Event('change',{bubbles:true}));
+  },{signal:(()=>{const c=new AbortController();new MutationObserver((_,o)=>{if(!receiptInput.isConnected){c.abort();o.disconnect();}}).observe($('dialogBody'),{childList:true,subtree:true});return c.signal;})()});
+  receiptInput.addEventListener('change',()=>{
+    pasteArea.replaceChildren();
+    const file=receiptInput.files[0];
+    if(!file||!file.type.startsWith('image/')){pasteArea.textContent=file?file.name:'Cole o print do comprovante aqui (Ctrl+V)';return;}
+    const img=document.createElement('img');
+    img.alt='Prévia do comprovante';
+    img.style.cssText='max-width:100%;max-height:240px;object-fit:contain;display:block;margin:auto';
+    const url=URL.createObjectURL(file);
+    img.onload=img.onerror=()=>URL.revokeObjectURL(url);
+    img.src=url;pasteArea.append(img);
+  });
   $('receiptFile').addEventListener('change',async()=>{
     const proof=$('receiptFile').files?.[0],status=$('receiptCheck');
     receiptResult=null;
